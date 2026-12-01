@@ -451,6 +451,10 @@ def config_from_dict(raw: dict) -> AppConfig:
     if not isinstance(raw, dict):
         raise ValueError("Konfiguration muss ein YAML-Objekt sein")
     strip_secrets(raw)
+    for _i in (raw.get("instances") or {}).values():  # früherer Standard /srv/eegabrechnung -> automatisch erkennen
+        _c = (_i or {}).get("compose")
+        if isinstance(_c, dict) and _c.get("dir") in ("/srv/eegabrechnung", "/opt/eegabrechnung"):
+            _c["dir"] = ""
     if isinstance(raw.get("branding"), dict):  # frühere Felder, jetzt fest in der Fußzeile
         for k in ("email", "website", "copyright"):
             raw["branding"].pop(k, None)
