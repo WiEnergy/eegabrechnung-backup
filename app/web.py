@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -15,10 +16,12 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import ValidationError
 
 from . import state
 from .api_client import EegApi
-from .config import ALL_SECTIONS, CONFIG_PATH, load_config, read_config_text, save_config_text
+from .config import (ALL_SECTIONS, CONFIG_PATH, default_config, load_config, read_config_text,
+                     save_config_dict, save_config_text)
 from .hostops import HostOps, same_filesystem_warning
 from .jobs.backup import BACKUP_DIR, list_local
 from .jobs import website as W
@@ -195,14 +198,62 @@ def mapping_delete(source_instance: str = Form(...), target_instance: str = Form
     return RedirectResponse("/?msg=Zuordnung entfernt", 303)
 
 
+def _env_set() -> list[str]:
+    """Namen (nie Werte) der gesetzten Passwort-Variablen."""
+    return sorted(k for k, v in os.environ.items()
+                  if v and re.search(r"(_PASSWORD|_SECRET_KEY|_SALT)$", k) and k != "UI_PASSWORD")
+
+
 @app.get("/config", response_class=HTMLResponse)
 def config_get(request: Request, _: str = Depends(auth)):
+    note = None
+    try:
+        cfg = load_config()
+    except FileNotFoundError:
+        cfg = default_config()
+        note = "Noch keine Konfiguration gespeichert – Vorschlag mit Standardwerten. Bitte anpassen und speichern."
+    except Exception as e:
+        cfg = default_config()
+        note = f"Die gespeicherte Konfiguration ist ungültig ({e}). Angezeigt werden Standardwerte."
+    data = cfg.model_dump(mode="json", exclude_none=True)
+    return _render(request, "config_form.html", data=data, env_set=_env_set(), pubkey=public_key(),
+                   note=note, sections=ALL_SECTIONS)
+
+
+@app.post("/config")
+async def config_post(request: Request, _: str = Depends(auth)):
+    try:
+        raw = await request.json()
+        cfg = save_config_dict(raw)
+    except ValidationError as e:
+        msgs = []
+        de = {"Field required": "Angabe fehlt", "Input should be a valid integer": "muss eine Zahl sein",
+              "Input should be a valid string": "muss ein Text sein"}
+        names = {"instances": "eegabrechnung", "primary": "Produktion", "standby": "Standby", "backup": "Backup",
+                 "targets": "Speicherort", "websites": "Websites", "sites": "Website", "notifications":
+                 "Benachrichtigung", "email": "E-Mail", "sender": "Absender", "to": "Empfänger", "host": "Server",
+                 "user": "Benutzer", "replication": "Standby-Abrechnung", "schedule": "Zeitplan", "name": "Name"}
+        for err in e.errors():
+            loc = " › ".join(names.get(str(x), str(x + 1) if isinstance(x, int) else str(x)) for x in err["loc"])
+            msg = de.get(err["msg"], err["msg"].removeprefix("Value error, "))
+            msgs.append(f"{loc}: {msg}" if loc else msg)
+        return JSONResponse({"ok": False, "errors": msgs}, 400)
+    except Exception as e:
+        return JSONResponse({"ok": False, "errors": [str(e)]}, 400)
+    if scheduler:
+        scheduler.reload()
+    return {"ok": True, "secrets": cfg.secrets(),
+            "warning": scheduler.error if scheduler and scheduler.error else None}
+
+
+@app.get("/config/yaml", response_class=HTMLResponse)
+def config_yaml_get(request: Request, _: str = Depends(auth)):
     return _render(request, "config.html", text=read_config_text(), error=None, saved=False,
                    pubkey=public_key(), path=str(CONFIG_PATH), sections=ALL_SECTIONS)
 
 
-@app.post("/config", response_class=HTMLResponse)
-def config_post(request: Request, text: str = Form(...), _: str = Depends(auth)):
+@app.post("/config/yaml", response_class=HTMLResponse)
+def config_yaml_post(request: Request, text: str = Form(...), _: str = Depends(auth)):
     error, saved = None, False
     try:
         save_config_text(text.replace("\r\n", "\n"))
@@ -213,8 +264,8 @@ def config_post(request: Request, text: str = Form(...), _: str = Depends(auth))
                 error = scheduler.error
     except Exception as e:
         error = str(e)
-    return _render(request, "config.html", text=text, error=error, saved=saved,
-                   pubkey=public_key(), path=str(CONFIG_PATH), sections=ALL_SECTIONS)
+    return _render(request, "config.html", text=read_config_text() if saved else text, error=error,
+                   saved=saved, pubkey=public_key(), path=str(CONFIG_PATH), sections=ALL_SECTIONS)
 
 
 @app.post("/test", response_class=HTMLResponse)

@@ -37,6 +37,9 @@ class WebsiteError(RuntimeError):
 # ------------------------------------------------------------------ rclone
 
 def site_rclone_config(s: WebsiteConfig) -> tuple[str, str]:
+    from ..config import env_name
+    if s.protocol != "sftp" and not s.password:
+        raise WebsiteError(f"Passwort fehlt: {env_name('website', s.name, 'password')} in der .env eintragen")
     root = s.path if s.path.startswith("/") else "/" + s.path
     if s.protocol == "sftp":
         opts = {"type": "sftp", "host": s.host, "user": s.user, "port": s.port or 22,

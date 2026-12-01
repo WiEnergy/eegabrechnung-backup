@@ -1,5 +1,5 @@
 # eegabrechnung Backup & Replikation – eigenständige Appliance
-#   cp .env.example .env   (UI_PASSWORD setzen)
+#   cp .env.example .env   (UI_PASSWORD und Passwörter setzen)
 #   docker compose up -d --build
 #   Weboberfläche: http://<host>:9980
 services:
@@ -10,20 +10,16 @@ services:
     restart: unless-stopped
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${UI_PORT:-9980}:8080"
+    # Alle Passwörter kommen ausschließlich aus der .env (Namen zeigt die Konfigurationsseite).
+    # Nach Änderungen an der .env: docker compose up -d
+    env_file: .env
     environment:
-      UI_USER: "${UI_USER:-admin}"
       UI_PASSWORD: "${UI_PASSWORD:?UI_PASSWORD in .env setzen}"
-      PUBLIC_URL: "${PUBLIC_URL:-}"
       TZ: Europe/Vienna
-      # Geheimnisse für config.yaml (dort als ${PRIMARY_API_PASSWORD} usw. verwenden)
-      PRIMARY_API_PASSWORD: "${PRIMARY_API_PASSWORD:-}"
-      STANDBY_API_PASSWORD: "${STANDBY_API_PASSWORD:-}"
-      BACKUP_ENCRYPT_PASSWORD: "${BACKUP_ENCRYPT_PASSWORD:-}"
-      WEBSITE_WIENERGY_PASSWORD: "${WEBSITE_WIENERGY_PASSWORD:-}"
+    extra_hosts:
+      # "dieser Rechner": eegabrechnung auf demselben Host per SSH erreichen
+      - "host.docker.internal:host-gateway"
     volumes:
       # Konfiguration, SSH-Schlüssel, Status-DB und lokale Sicherungen –
       # auf einem eigenen Dateisystem, getrennt von /srv/eegabrechnung (README)
       - ${DATA_PATH:-./data}:/data
-      # Nur wenn die Appliance auf dem eegabrechnung-Host läuft (host_access: local):
-      # - /var/run/docker.sock:/var/run/docker.sock
-      # - /srv/eegabrechnung:/srv/eegabrechnung:ro

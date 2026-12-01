@@ -28,12 +28,33 @@ class _Base(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _check_cron(v: str) -> str:
+    from apscheduler.triggers.cron import CronTrigger
+    try:
+        CronTrigger.from_crontab(v)
+    except Exception:
+        raise ValueError(f"Zeitplan '{v}' ist ungültig")
+    return v
+
+
 # --------------------------------------------------------------------------- Instanzen
+
+def env_name(*parts: str) -> str:
+    """Name der Umgebungsvariable für ein Geheimnis, z. B. ("target", "nas", "password")
+    -> TARGET_NAS_PASSWORD."""
+    return "_".join(re.sub(r"[^A-Za-z0-9]+", "_", p).strip("_").upper() for p in parts if p)
+
+
+# Geheimnisse stehen nie in der Konfigurationsdatei, sondern nur in der .env
+# (Umgebung des Containers). Sie werden beim Laden anhand fester Namen eingesetzt.
+SECRET = dict(default=None, exclude=True)
+
 
 class ApiConfig(_Base):
     url: str = "http://127.0.0.1:8101"
-    email: str
-    password: str
+    email: str = ""
+    password: Optional[str] = Field(**SECRET)
+    password_env: Optional[str] = Field(**SECRET)
     verify_tls: bool = True
     timeout_seconds: int = 1800
 
@@ -47,9 +68,9 @@ class ApiConfig(_Base):
 
 
 class SshConfig(_Base):
-    host: str
+    host: str = "host.docker.internal"
     port: int = 22
-    user: str
+    user: str = "eegbackup"
     # Standard: automatisch erzeugter Schlüssel der Appliance (DATA_DIR/ssh/id_ed25519)
     key_file: Optional[str] = None
 
@@ -120,7 +141,7 @@ class TargetConfig(_Base):
     host: Optional[str] = None
     port: Optional[int] = None
     user: Optional[str] = None
-    password: Optional[str] = None
+    password: Optional[str] = Field(**SECRET)   # TARGET_<NAME>_PASSWORD
     key_file: Optional[str] = None  # sftp; Standard: Appliance-Schlüssel, wenn kein Passwort
     share: Optional[str] = None     # smb
     domain: Optional[str] = None    # smb
@@ -130,10 +151,11 @@ class TargetConfig(_Base):
     region: Optional[str] = None
     bucket: Optional[str] = None
     access_key_id: Optional[str] = None
-    secret_access_key: Optional[str] = None
-    # optional: clientseitige Verschlüsselung (rclone crypt)
-    encrypt_password: Optional[str] = None
-    encrypt_salt: Optional[str] = None
+    secret_access_key: Optional[str] = Field(**SECRET)  # TARGET_<NAME>_SECRET_KEY
+    # optional: clientseitige Verschlüsselung (rclone crypt) mit BACKUP_ENCRYPT_PASSWORD
+    encrypt: bool = False
+    encrypt_password: Optional[str] = Field(**SECRET)
+    encrypt_salt: Optional[str] = Field(**SECRET)      # BACKUP_ENCRYPT_SALT (optional)
     retention: Optional[Retention] = None
 
     @field_validator("name")
@@ -146,7 +168,7 @@ class TargetConfig(_Base):
     @model_validator(mode="after")
     def _check(self):
         need = {"sftp": ["host", "user"], "smb": ["host", "user", "share"],
-                "s3": ["bucket", "access_key_id", "secret_access_key"], "local": []}[self.type]
+                "s3": ["bucket", "access_key_id"], "local": ["path"]}[self.type]
         missing = [f for f in need if not getattr(self, f)]
         if missing:
             raise ValueError(f"Ziel {self.name}: fehlende Felder {missing}")
@@ -173,6 +195,7 @@ class Toggle(_Base):
 class BackupConfig(_Base):
     enabled: bool = True
     schedule: str = "15 2 * * *"
+    _sched = field_validator("schedule")(classmethod(lambda cls, v: _check_cron(v)))
     source: str = "primary"
     eegs: EegSelection = Field(default_factory=EegSelection)
     eeg_export: Toggle = Field(default_factory=Toggle)
@@ -191,6 +214,7 @@ class EegMapping(_Base):
 class ReplicationConfig(_Base):
     enabled: bool = False
     schedule: str = "0 */6 * * *"
+    _sched = field_validator("schedule")(classmethod(lambda cls, v: _check_cron(v)))
     source: str = "primary"
     target: str = "standby"
     eegs: EegSelection = Field(default_factory=EegSelection)
@@ -222,7 +246,7 @@ class EmailConfig(_Base):
     starttls: bool = True
     ssl: bool = False
     user: Optional[str] = None
-    password: Optional[str] = None
+    password: Optional[str] = Field(**SECRET)   # SMTP_PASSWORD
     sender: str
     to: list[str]
 
@@ -241,10 +265,10 @@ class WebsiteConfig(_Base):
     label: str = ""
     enabled: bool = True
     protocol: Literal["ftp", "ftps", "ftps-implicit", "sftp"] = "ftps"
-    host: str
+    host: str = ""
     port: Optional[int] = None
-    user: str
-    password: Optional[str] = None
+    user: str = ""
+    password: Optional[str] = Field(**SECRET)   # WEBSITE_<NAME>_PASSWORD
     key_file: Optional[str] = None      # nur sftp; ohne Passwort: Appliance-Schlüssel
     path: str = "/"                     # Wurzel der Website auf dem Server, z. B. /htdocs
     exclude: list[str] = Field(default_factory=list)  # rclone-Muster, z. B. "cache/**"
@@ -264,6 +288,7 @@ class WebsiteConfig(_Base):
 class WebsitesConfig(_Base):
     enabled: bool = False
     schedule: str = "45 3 * * *"
+    _sched = field_validator("schedule")(classmethod(lambda cls, v: _check_cron(v)))
     retention: Retention = Field(default_factory=lambda: Retention(keep_last=3, daily=7, weekly=4, monthly=6, yearly=0))
     upload_to_targets: bool = True      # Stände zusätzlich auf die Backup-Ziele kopieren
     sites: list[WebsiteConfig] = Field(default_factory=list)
@@ -310,7 +335,51 @@ class AppConfig(_Base):
         names = [t.name for t in self.backup.targets]
         if len(names) != len(set(names)):
             raise ValueError("Zielnamen müssen eindeutig sein")
+        self._fill_secrets()
         return self
+
+    def _fill_secrets(self):
+        env = os.environ.get
+        for key, inst in self.instances.items():
+            inst.api.password_env = env_name(key, "api", "password")
+            inst.api.password = env(inst.api.password_env) or None
+        enc, salt = env("BACKUP_ENCRYPT_PASSWORD") or None, env("BACKUP_ENCRYPT_SALT") or None
+        for t in self.backup.targets:
+            t.password = env(env_name("target", t.name, "password")) or None
+            t.secret_access_key = env(env_name("target", t.name, "secret_key")) or None
+            t.encrypt_password = enc if t.encrypt else None
+            t.encrypt_salt = salt if t.encrypt else None
+        for w in self.websites.sites:
+            w.password = env(env_name("website", w.name, "password")) or None
+        if self.notifications.email:
+            self.notifications.email.password = env("SMTP_PASSWORD") or None
+
+    def secrets(self) -> list[dict]:
+        """Benötigte Einträge in der .env und ob sie gesetzt sind (ohne Werte)."""
+        out = []
+
+        def add(var, purpose, required=True):
+            out.append({"var": var, "purpose": purpose, "set": bool(os.environ.get(var)),
+                        "required": required})
+        for key, inst in self.instances.items():
+            if key == self.replication.target and not self.replication.enabled:
+                continue
+            add(env_name(key, "api", "password"), f"Passwort von {inst.api.email or 'API-Benutzer'} ({inst.label or key})")
+        for t in self.backup.targets:
+            if t.type in ("sftp", "smb"):
+                add(env_name("target", t.name, "password"), f"Passwort Speicherort {t.name}",
+                    required=t.type == "smb")
+            if t.type == "s3":
+                add(env_name("target", t.name, "secret_key"), f"Secret Key Speicherort {t.name}")
+        if any(t.encrypt for t in self.backup.targets):
+            add("BACKUP_ENCRYPT_PASSWORD", "Verschlüsselungspasswort der Sicherungen")
+        if self.websites.enabled or self.websites.sites:
+            for w in self.websites.sites:
+                add(env_name("website", w.name, "password"), f"Passwort Website {w.label or w.name}",
+                    required=w.protocol != "sftp")
+        if self.notifications.email:
+            add("SMTP_PASSWORD", "Passwort des Mail-Kontos", required=bool(self.notifications.email.user))
+        return out
 
 
 _ENV_RE = re.compile(r"\$\{([A-Z0-9_]+)\}")
@@ -326,11 +395,43 @@ def _resolve_env(obj):
     return obj
 
 
-def parse_config(text: str) -> AppConfig:
-    raw = yaml.safe_load(text) or {}
+def strip_secrets(raw: dict) -> list[str]:
+    """Entfernt Passwörter aus einer (alten) Konfiguration. Gibt die Fundstellen zurück."""
+    found = []
+
+    def pop(d, key, where):
+        if isinstance(d, dict) and key in d:
+            d.pop(key)
+            found.append(where)
+    for k, inst in (raw.get("instances") or {}).items():
+        pop((inst or {}).get("api"), "password", f"instances.{k}.api.password")
+    for t in (raw.get("backup") or {}).get("targets") or []:
+        if isinstance(t, dict) and t.get("encrypt_password"):
+            t["encrypt"] = True
+        for f in ("password", "secret_access_key", "encrypt_password", "encrypt_salt"):
+            pop(t, f, f"backup.targets.{(t or {}).get('name')}.{f}")
+    for w in (raw.get("websites") or {}).get("sites") or []:
+        pop(w, "password", f"websites.{(w or {}).get('name')}.password")
+    pop((raw.get("notifications") or {}).get("email"), "password", "notifications.email.password")
+    return found
+
+
+def config_from_dict(raw: dict) -> AppConfig:
     if not isinstance(raw, dict):
         raise ValueError("Konfiguration muss ein YAML-Objekt sein")
+    strip_secrets(raw)
     return AppConfig.model_validate(_resolve_env(raw))
+
+
+def parse_config(text: str) -> AppConfig:
+    return config_from_dict(yaml.safe_load(text) or {})
+
+
+def dump_config(cfg: AppConfig) -> str:
+    data = cfg.model_dump(mode="json", exclude_none=True)
+    head = ("# eegabrechnung-backup – wird über die Weboberfläche gepflegt.\n"
+            "# Passwörter stehen NICHT hier, sondern in der .env (siehe Konfigurationsseite).\n")
+    return head + yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=120)
 
 
 def load_config() -> AppConfig:
@@ -344,11 +445,32 @@ def read_config_text() -> str:
     return example.read_text(encoding="utf-8") if example.exists() else ""
 
 
-def save_config_text(text: str) -> AppConfig:
-    cfg = parse_config(text)  # wirft bei Fehlern, dann wird nichts gespeichert
+def _write(text: str):
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_PATH.with_suffix(".tmp")
     tmp.write_text(text, encoding="utf-8")
     os.chmod(tmp, 0o600)
     tmp.replace(CONFIG_PATH)
+
+
+def save_config_text(text: str) -> AppConfig:
+    """Speichert YAML (Expertenansicht). Enthaltene Passwörter werden verworfen."""
+    raw = yaml.safe_load(text) or {}
+    if not isinstance(raw, dict):
+        raise ValueError("Konfiguration muss ein YAML-Objekt sein")
+    removed = strip_secrets(raw)
+    cfg = config_from_dict(raw)  # wirft bei Fehlern, dann wird nichts gespeichert
+    _write(dump_config(cfg) if removed else text)
     return cfg
+
+
+def save_config_dict(raw: dict) -> AppConfig:
+    """Speichert die Konfiguration aus dem Formular."""
+    cfg = config_from_dict(raw)
+    _write(dump_config(cfg))
+    return cfg
+
+
+def default_config() -> AppConfig:
+    example = Path(__file__).resolve().parent.parent / "config.example.yaml"
+    return parse_config(example.read_text(encoding="utf-8"))

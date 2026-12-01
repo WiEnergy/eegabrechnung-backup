@@ -32,6 +32,13 @@ def section(name: str, opts: dict) -> str:
 
 def build_rclone_config(t: TargetConfig) -> tuple[str, str]:
     """Gibt (Konfigurationstext, Remote-Basis) zurück."""
+    from .config import env_name
+    if t.type == "smb" and not t.password:
+        raise TargetError(f"Passwort fehlt: {env_name('target', t.name, 'password')} in der .env eintragen")
+    if t.type == "s3" and not t.secret_access_key:
+        raise TargetError(f"Secret Key fehlt: {env_name('target', t.name, 'secret_key')} in der .env eintragen")
+    if t.encrypt and not t.encrypt_password:
+        raise TargetError("Verschlüsselung eingeschaltet, aber BACKUP_ENCRYPT_PASSWORD fehlt in der .env")
     base_name = f"t_{t.name}"
     path = t.path.strip("/")
     if t.type == "local":
@@ -62,7 +69,7 @@ def build_rclone_config(t: TargetConfig) -> tuple[str, str]:
 
     text = section(base_name, opts)
     remote = f"{base_name}:{base}"
-    if t.encrypt_password:
+    if t.encrypt and t.encrypt_password:
         copts = {"type": "crypt", "remote": remote,
                  "password": obscure(t.encrypt_password),
                  "filename_encryption": "standard", "directory_name_encryption": "false"}

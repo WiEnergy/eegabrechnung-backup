@@ -40,7 +40,7 @@ Der EEG-Export der App enthält also **nicht** die ganze Datenbank. Für eine St
 # auf einem eigenen Dateisystem, nicht unter /srv neben eegabrechnung (siehe unten)
 git clone <dieses-repo> /mnt/backup/eegabrechnung-backup     # oder ZIP entpacken
 cd /mnt/backup/eegabrechnung-backup
-cp .env.example .env            # UI_PASSWORD und API-Passwörter setzen
+cp .env.example .env            # UI_PASSWORD und Passwörter setzen (siehe unten)
 docker compose up -d --build
 ```
 
@@ -57,9 +57,9 @@ Entscheidend ist `DATA_PATH` in der `.env` (dort liegen Konfiguration, SSH-Schl�
 df /srv/eegabrechnung /mnt/backup/eegabrechnung-backup/data   # "Filesystem" muss verschieden sein
 ```
 
-Bei `host_access: local` prüft die Appliance das bei jedem Backup und beim Verbindungstest selbst und warnt, wenn beide auf demselben Dateisystem liegen. Unabhängig davon sollte mindestens ein externes Ziel (NAS, SFTP, S3) konfiguriert sein – eine Kopie auf demselben Rechner schützt nicht gegen Diebstahl, Brand oder Überspannung.
+Unabhängig davon sollte mindestens ein externes Ziel (NAS, SFTP, S3) konfiguriert sein – eine Kopie auf demselben Rechner schützt nicht gegen Diebstahl, Brand oder Überspannung.
 
-Weboberfläche: `http://127.0.0.1:8090` (Benutzer `admin`, Passwort aus `.env`). Für Zugriff aus dem LAN `BIND_ADDR=0.0.0.0` setzen.
+Weboberfläche: `http://127.0.0.1:9980` (Benutzer `admin`, Passwort aus `.env`). Für Zugriff aus dem LAN `BIND_ADDR=0.0.0.0` setzen.
 
 ### 1. Backup-Benutzer auf den eegabrechnung-Hosts
 
@@ -77,17 +77,39 @@ setfacl -m u:eegbackup:rX /srv/eegabrechnung /srv/eegabrechnung/caddy
 setfacl -m u:eegbackup:r /srv/eegabrechnung/.env
 ```
 
-Hinweis: Mitglied der `docker`-Gruppe zu sein entspricht praktisch root-Rechten. Wer das nicht will, setzt `compose.docker: sudo docker` und erlaubt in `/etc/sudoers.d/` gezielt nur die benötigten `docker ps/volume ls/exec/run`-Aufrufe.
+Hinweis: Mitglied der `docker`-Gruppe zu sein entspricht praktisch root-Rechten. Wer das nicht will, schaltet in der Konfiguration unter „Erweitert“ **docker nur mit sudo ausführen** ein und erlaubt in `/etc/sudoers.d/` gezielt nur die benötigten `docker ps/volume ls/exec/run`-Aufrufe.
 
 ### 2. API-Benutzer in eegabrechnung
 
 In beiden Instanzen einen eigenen Benutzer mit Rolle **admin** anlegen (z. B. `backup@eeg-wienergy.at`). Der Export ist für jeden Benutzer mit EEG-Zugriff möglich, der Restore in der Standby nur für Admins. Die Appliance sieht alle EEGs der Organisation dieses Benutzers.
 
+Läuft eegabrechnung auf **demselben Rechner** wie die Appliance, verbindet sich die Appliance trotzdem per SSH – an die Adresse `host.docker.internal` (der Rechner selbst). Der SSH-Dienst muss dafür auch Verbindungen aus dem Docker-Netz annehmen (Standard bei Debian; bei aktiver Firewall z. B. `ufw allow from 172.16.0.0/12 to any port 22`).
+
 ### 3. Konfiguration
 
-Unter **Konfiguration** die YAML-Datei anpassen (Vorlage: `config.example.yaml`), speichern, dann **Verbindung testen**. Erst wenn alles grün ist, `replication.enabled: true` setzen.
+Die Seite **Konfiguration** ist ein Formular mit Schaltern und Auswahlknöpfen – ohne Dateibearbeitung:
 
-Läuft die Appliance direkt auf dem Produktionshost, geht es auch ohne SSH: `host_access: local`, `tunnel: false`, `api.url: http://127.0.0.1:8101` mit `network_mode: host` – und in `docker-compose.yaml` den Docker-Socket sowie das eegabrechnung-Verzeichnis (read-only) einhängen.
+1. **eegabrechnung (Produktion)**: „auf diesem Rechner“ oder „auf einem anderen Rechner“, SSH-Benutzer, Verzeichnis, Benutzer in eegabrechnung.
+2. **Backup**: Zeitplan (täglich / mehrmals täglich / wöchentlich), was gesichert wird, Aufbewahrung.
+3. **Speicherorte**: NAS, SFTP, S3 oder Laufwerk hinzufügen, optional verschlüsselt.
+4. **Standby-Abrechnung**, 5. **Websites**, 6. **Benachrichtigung** – jeweils mit Ein/Aus-Schalter.
+
+Danach **Speichern** und **Verbindung testen**. Für Fachleute gibt es zusätzlich die Expertenansicht (YAML).
+
+### 4. Passwörter nur in der `.env`
+
+Passwörter stehen **ausschließlich** in der Datei `.env` neben `docker-compose.yaml`, nie in der Konfiguration. Die Konfigurationsseite zeigt oben, welche Einträge gebraucht werden, ob sie gesetzt sind (grün/rot), und liefert die fehlenden Zeilen zum Kopieren. Die Namen folgen festen Regeln:
+
+| Wofür | Eintrag in `.env` |
+|---|---|
+| Benutzer in eegabrechnung Produktion / Standby | `PRIMARY_API_PASSWORD`, `STANDBY_API_PASSWORD` |
+| Speicherort mit Namen `nas` (NAS/SFTP) | `TARGET_NAS_PASSWORD` |
+| Speicherort mit Namen `s3` (S3) | `TARGET_S3_SECRET_KEY` |
+| Verschlüsselung der Sicherungen | `BACKUP_ENCRYPT_PASSWORD` (optional `BACKUP_ENCRYPT_SALT`) |
+| Website mit Kurznamen `wienergy` | `WEBSITE_WIENERGY_PASSWORD` |
+| E-Mail-Versand | `SMTP_PASSWORD` |
+
+Nach jeder Änderung an der `.env`: `docker compose up -d` (der Container liest die `.env` beim Start). Passwörter, die in einer älteren Konfigurationsdatei stehen, werden beim nächsten Speichern entfernt und nicht mehr verwendet.
 
 ## Standby-Instanz – wichtig
 
@@ -104,10 +126,10 @@ Zuordnung Produktion → Standby: feste `mappings` in der Konfiguration, sonst g
 
 ### Grenze 256 MB
 
-eegabrechnung nimmt beim Restore Dateien bis 256 MB an (und lädt sie komplett in den Speicher). Große EEGs mit vielen Jahren 15-Minuten-Werten können darüber liegen. `replication.oversize`:
+eegabrechnung nimmt beim Restore Dateien bis 256 MB an (und lädt sie komplett in den Speicher). Große EEGs mit vielen Jahren 15-Minuten-Werten können darüber liegen. Einstellung „Wenn eine Gemeinschaft zu groß ist“:
 
-- `fail` (Standard): die EEG wird nicht übertragen, der Lauf meldet einen Fehler.
-- `without_readings`: alles außer Messwerten wird übertragen; die Messwerte der Standby bleiben auf altem Stand.
+- „nicht übertragen“ (Standard): die EEG wird nicht übertragen, der Lauf meldet einen Fehler.
+- „ohne Messwerte übertragen“: alles außer Messwerten wird übertragen; die Messwerte der Standby bleiben auf altem Stand.
 
 Das Backup selbst hat keine Grenze (der Export wird gestreamt).
 
@@ -139,7 +161,7 @@ done
 docker compose up -d --build
 ```
 
-Verschlüsselte Ziele (`encrypt_password`) mit rclone und demselben Passwort (und ggf. `encrypt_salt`) als `crypt`-Remote lesen.
+Verschlüsselte Speicherorte mit rclone als `crypt`-Remote und dem `BACKUP_ENCRYPT_PASSWORD` (ggf. `BACKUP_ENCRYPT_SALT`) lesen – dieses Passwort daher zusätzlich sicher außerhalb des Servers aufbewahren.
 
 ## Aufbau einer Sicherung
 
@@ -156,16 +178,16 @@ Nur fehlerfreie Läufe werden auf externe Ziele hochgeladen und dort mit `rclone
 
 ## Websites sichern und wiederherstellen
 
-Im Abschnitt `websites` der Konfiguration beliebig viele Webauftritte eintragen (Zugangsdaten vom Provider, Wurzelverzeichnis, Ausschlüsse). Die Appliance spiegelt den Webspace nach Zeitplan in einen neuen **Stand** unter `DATA_PATH/websites/<name>/<Zeitpunkt>/`. Unveränderte Dateien werden als Hardlink auf den vorigen Stand angelegt, jeder weitere Stand belegt also nur so viel Platz wie die Änderungen. Mit `upload_to_targets: true` landen die Stände zusätzlich auf den Backup-Zielen (Unterordner `websites/<name>/`) mit eigener Aufbewahrung.
+In der Konfiguration unter **Websites** beliebig viele Webauftritte eintragen (Server, Benutzer, Verzeichnis, Ausschlüsse; Passwort als `WEBSITE_<KURZNAME>_PASSWORD` in der `.env`). Die Appliance spiegelt den Webspace nach Zeitplan in einen neuen **Stand** unter `DATA_PATH/websites/<name>/<Zeitpunkt>/`. Unveränderte Dateien werden als Hardlink auf den vorigen Stand angelegt, jeder weitere Stand belegt also nur so viel Platz wie die Änderungen. Mit „auch auf die Speicherorte kopieren“ landen die Stände zusätzlich auf den Backup-Zielen (Unterordner `websites/<name>/`) mit eigener Aufbewahrung.
 
-Schutz vor einem „leeren“ Stand: Findet die Sicherung weniger als die Hälfte der Dateien des letzten Stands (`min_file_ratio`), wird sie verworfen und als Fehler gemeldet – etwa bei falschem Pfad, gesperrtem Zugang oder einer gelöschten Website. Die bisherigen Stände bleiben unberührt.
+Schutz vor einem „leeren“ Stand: Findet die Sicherung weniger als die Hälfte der Dateien des letzten Stands, wird sie verworfen und als Fehler gemeldet – etwa bei falschem Pfad, gesperrtem Zugang oder einer gelöschten Website. Die bisherigen Stände bleiben unberührt.
 
 **Wiederherstellen** unter *Websites → Stand ansehen*:
 
 - Im Stand durch die Verzeichnisse blättern, einzelne Dateien herunterladen oder Verzeichnisse als ZIP.
 - „wiederherstellen“ bei einer Datei/einem Verzeichnis oder leeres Feld für die gesamte Website.
 - **zurückkopieren**: fehlende und abweichende Dateien werden auf den Server geschrieben, nichts wird gelöscht.
-- **exakt spiegeln**: zusätzlich werden Dateien gelöscht, die es im Stand nicht gab (z. B. nach einem Hack eingeschleuste Dateien). Ausgeschlossene Pfade (`exclude`) bleiben dabei unangetastet.
+- **exakt spiegeln**: zusätzlich werden Dateien gelöscht, die es im Stand nicht gab (z. B. nach einem Hack eingeschleuste Dateien). Pfade unter „Nicht sichern“ bleiben dabei unangetastet.
 - **nur Vorschau** ist voreingestellt und zeigt im Protokoll, was kopiert bzw. gelöscht würde. Für die echte Wiederherstellung Haken entfernen und mit `WIEDERHERSTELLEN` bestätigen.
 - „Auf Website“ erlaubt das Zurückspielen in eine andere konfigurierte Website, z. B. beim Umzug zu einem neuen Provider.
 

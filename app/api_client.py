@@ -51,6 +51,10 @@ class EegApi:
         return {"Authorization": f"Bearer {self.token}"}
 
     def login(self):
+        if not self.cfg.password:
+            raise ApiError(f"Passwort für {self.cfg.email or 'den API-Benutzer'} fehlt: "
+                           f"{self.cfg.password_env or 'API-Passwort'} in der .env eintragen "
+                           "und den Container neu starten (docker compose up -d)")
         r = self.client.post(f"{self.base}/auth/login",
                              json={"email": self.cfg.email, "password": self.cfg.password})
         if r.status_code != 200:

@@ -1,11 +1,13 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Konfiguration</h1>
+<p><a href="/config">← zurück zum Formular</a></p>
+<h1>Konfiguration (Expertenansicht)</h1>
+<p class="muted">Passwörter gehören nicht hierher – sie werden beim Speichern entfernt und nur aus der .env gelesen.</p>
 {% if saved and not error %}<div class="note">Gespeichert, Zeitplan neu geladen.</div>{% endif %}
 {% if error %}<div class="alert"><pre>{{ error }}</pre></div>{% endif %}
-<form method="post" action="/config">
+<form method="post" action="/config/yaml">
   <textarea name="text" spellcheck="false" rows="40">{{ text }}</textarea>
-  <p><button>Prüfen &amp; speichern</button> <span class="muted small">{{ path }} · Geheimnisse können als <code>${ENV_VAR}</code> angegeben werden.</span></p>
+  <p><button>Prüfen &amp; speichern</button> <span class="muted small">{{ path }}</span></p>
 </form>
 <h2>SSH-Schlüssel der Appliance</h2>
 <p class="muted">In <code>~/.ssh/authorized_keys</code> des Backup-Benutzers auf den eegabrechnung-Hosts (und ggf. SFTP-Ziel) eintragen:</p>

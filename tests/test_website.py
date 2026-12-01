@@ -33,7 +33,7 @@ def setup_module():
     c["websites"] = {"enabled": True, "retention": {"keep_last": 5, "daily": 7, "weekly": 0, "monthly": 0},
                      "upload_to_targets": True,
                      "sites": [{"name": "wienergy", "label": "eeg-wienergy.at", "protocol": "ftps",
-                                "host": "web.example.at", "user": "web", "password": "pw", "path": "/htdocs",
+                                "host": "web.example.at", "user": "web", "path": "/htdocs",
                                 "exclude": ["cache/**"]}]}
     C.save_config_text(yaml.safe_dump(c, allow_unicode=True))
 
@@ -129,9 +129,11 @@ def test_path_traversal_and_wrong_password():
     run = run_website_restore(C.load_config(), "wienergy", snap, "../state.db", "wienergy", "copy", True)
     assert run.status == "failed"
     from app.jobs.website import run_website_backup
-    bad = C.parse_config(C.CONFIG_PATH.read_text().replace("password: pw\n    path: /htdocs",
-                                                          "password: falsch\n    path: /htdocs"))
-    run = run_website_backup(bad)
+    os.environ["WEBSITE_WIENERGY_PASSWORD"] = "falsch"
+    try:
+        run = run_website_backup(C.load_config())
+    finally:
+        os.environ["WEBSITE_WIENERGY_PASSWORD"] = "pw"
     r = state.get_run(run.id)
     assert r["status"] == "failed" and any("Login" in l["msg"] for l in r["logs"])
 

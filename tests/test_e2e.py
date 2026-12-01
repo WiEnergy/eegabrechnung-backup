@@ -55,16 +55,16 @@ def cfg_text(**over):
     remote = TMP / "remote"
     c = {
         "instances": {
-            "primary": {"label": "Prod", "api": {"url": P_URL, "email": "backup@test", "password": "${P_PW}"},
+            "primary": {"label": "Prod", "api": {"url": P_URL, "email": "backup@test"},
                         "host_access": "local",
                         "compose": {"dir": str(COMPOSE), "docker": str(ROOT / "tests/fakebin/docker")}},
-            "standby": {"api": {"url": S_URL, "email": "backup@test", "password": "pw"}},
+            "standby": {"api": {"url": S_URL, "email": "backup@test"}},
         },
         "backup": {"source": "primary",
                    "retention": {"keep_last": 1, "daily": 1, "weekly": 0, "monthly": 0},
                    "targets": [{"name": "nas", "type": "local", "path": str(remote)},
                                {"name": "enc", "type": "local", "path": str(TMP / "remote-enc"),
-                                "encrypt_password": "geheim"}]},
+                                "encrypt": True}]},
         "replication": {"enabled": True, "source": "primary", "target": "standby",
                         "max_upload_mb": 1, "oversize": "without_readings"},
     }
@@ -73,7 +73,8 @@ def cfg_text(**over):
     return yaml.safe_dump(c, allow_unicode=True)
 
 
-os.environ["P_PW"] = "pw"
+os.environ.update(PRIMARY_API_PASSWORD="pw", STANDBY_API_PASSWORD="pw", BACKUP_ENCRYPT_PASSWORD="geheim",
+                  WEBSITE_WIENERGY_PASSWORD="pw")
 from app import config as C  # noqa: E402
 from app import state  # noqa: E402
 
@@ -87,7 +88,18 @@ def test_config_validation():
     with pytest.raises(Exception):
         C.parse_config(bad)
     cfg = C.load_config()
-    assert cfg.instances["primary"].api.password == "pw"  # ${ENV} aufgelöst
+    assert cfg.instances["primary"].api.password == "pw"  # aus PRIMARY_API_PASSWORD
+    assert "password" not in C.CONFIG_PATH.read_text()
+    # Passwörter in einer alten Konfiguration werden verworfen, nicht gespeichert
+    import yaml as _y
+    d = _y.safe_load(cfg_text())
+    d["instances"]["primary"]["api"]["password"] = "klartext"
+    C.save_config_text(_y.safe_dump(d))
+    assert "klartext" not in C.CONFIG_PATH.read_text()
+    assert C.load_config().instances["primary"].api.password == "pw"
+    sec = {x["var"]: x["set"] for x in C.load_config().secrets()}
+    assert sec["PRIMARY_API_PASSWORD"] and sec["BACKUP_ENCRYPT_PASSWORD"]
+    C.save_config_text(cfg_text())
 
 
 def test_backup_full():
@@ -160,8 +172,11 @@ def test_replication_oversize_fail():
 
 def test_replication_wrong_password():
     from app.jobs.replicate import run_replication
-    t = cfg_text().replace("password: pw", "password: falsch")
-    run = run_replication(C.parse_config(t))
+    os.environ["STANDBY_API_PASSWORD"] = "falsch"
+    try:
+        run = run_replication(C.load_config())
+    finally:
+        os.environ["STANDBY_API_PASSWORD"] = "pw"
     r = state.get_run(run.id)
     assert r["status"] == "failed" and any("Login" in l["msg"] for l in r["logs"])
 
@@ -186,9 +201,28 @@ def test_web_ui():
         a = ("admin", "x")
         for p in ("/", "/backups", "/config", "/runs/1", "/health"):
             assert c.get(p, auth=a).status_code == 200, p
-        r = c.post("/config", data={"text": "instances: kaputt"}, auth=a)
+        # Expertenansicht (YAML)
+        r = c.post("/config/yaml", data={"text": "instances: kaputt"}, auth=a)
         assert "Konfiguration" in r.text and "alert" in r.text
         assert C.load_config().instances["primary"]  # alte Konfig unverändert
+        # Formular (JSON): ungültig -> Fehlerliste auf Deutsch, nichts gespeichert
+        before = C.CONFIG_PATH.read_text()
+        bad = C.load_config().model_dump(mode="json", exclude_none=True)
+        bad["backup"]["schedule"] = "jeden Tag"
+        r = c.post("/config", json=bad, auth=a)
+        assert r.status_code == 400 and "Zeitplan" in r.json()["errors"][0]
+        assert C.CONFIG_PATH.read_text() == before
+        # gültig, mit eingeschmuggeltem Passwort -> gespeichert ohne Passwort
+        good = C.load_config().model_dump(mode="json", exclude_none=True)
+        good["backup"]["schedule"] = "30 1 * * 0"
+        good["instances"]["primary"]["api"]["password"] = "geheim123"
+        r = c.post("/config", json=good, auth=a)
+        assert r.json()["ok"], r.text
+        assert "geheim123" not in C.CONFIG_PATH.read_text() and C.load_config().backup.schedule == "30 1 * * 0"
+        assert any(x["var"] == "PRIMARY_API_PASSWORD" and x["set"] for x in r.json()["secrets"])
+        page = c.get("/config", auth=a).text
+        assert "PRIMARY_API_PASSWORD" in page and "geheim" not in page
+        C.save_config_text(cfg_text())
         r = c.post("/test", auth=a)
         assert r.status_code == 200 and "Login ok" in r.text and "erreichbar" in r.text
         b = W.list_local()[0]

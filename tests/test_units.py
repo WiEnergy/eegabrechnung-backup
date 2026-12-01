@@ -33,7 +33,8 @@ def test_rclone_configs():
     t, r = build_rclone_config(TargetConfig(name="nas", type="smb", host="nas", user="u", password="p", share="bk"))
     assert "type = smb" in t and "pass = OBS" in t and r == "t_nas:bk/eegabrechnung-backup"
     t, r = build_rclone_config(TargetConfig(name="s3", type="s3", bucket="b", access_key_id="a",
-                                            secret_access_key="s", endpoint="https://x", encrypt_password="k"))
+                                            secret_access_key="s", endpoint="https://x", encrypt=True,
+                                            encrypt_password="k"))
     assert "type = crypt" in t and "remote = t_s3:b/eegabrechnung-backup" in t and r == "c_s3:"
     t, r = build_rclone_config(TargetConfig(name="sb", type="sftp", host="h", user="u", port=23))
     assert "key_file" in t and "port = 23" in t
@@ -41,7 +42,7 @@ def test_rclone_configs():
 
 def test_ssh_argv_and_tunnel_target():
     from app.remote import Executor
-    i = InstanceConfig.model_validate({"api": {"url": "http://127.0.0.1:8101/api/v1", "email": "a", "password": "b"},
+    i = InstanceConfig.model_validate({"api": {"url": "http://127.0.0.1:8101/api/v1", "email": "a"},
                                        "tunnel": True, "host_access": "ssh",
                                        "ssh": {"host": "eeg.local", "user": "bk"}})
     assert i.api.url == "http://127.0.0.1:8101" and i.api_target() == ("127.0.0.1", 8101)
@@ -64,3 +65,24 @@ def test_website_rclone_config():
     assert "tls = true" in t and "port = 990" in t
     t, r = site_rclone_config(WebsiteConfig(name="w", host="h", user="u", protocol="sftp", path="var/www"))
     assert "type = sftp" in t and "key_file" in t and r == "w_w:/var/www"
+
+
+def test_missing_secret_messages(monkeypatch):
+    from app.config import AppConfig
+    from app.api_client import ApiError, EegApi
+    from app.targets import TargetError, build_rclone_config
+    monkeypatch.delenv("PRIMARY_API_PASSWORD", raising=False)
+    monkeypatch.delenv("TARGET_CLOUD_SECRET_KEY", raising=False)
+    cfg = AppConfig.model_validate({"instances": {"primary": {"api": {"email": "a@b"}}},
+                                    "backup": {"targets": [{"name": "cloud", "type": "s3", "bucket": "b",
+                                                            "access_key_id": "k"}]}})
+    import pytest
+    with pytest.raises(ApiError, match="PRIMARY_API_PASSWORD"):
+        EegApi("http://127.0.0.1:1", cfg.instances["primary"].api).login()
+    with pytest.raises(TargetError, match="TARGET_CLOUD_SECRET_KEY"):
+        build_rclone_config(cfg.backup.targets[0])
+    names = {s["var"]: s["set"] for s in cfg.secrets()}
+    assert names == {"PRIMARY_API_PASSWORD": False, "TARGET_CLOUD_SECRET_KEY": False}
+    monkeypatch.setenv("TARGET_CLOUD_SECRET_KEY", "S3CR3T-qq")
+    cfg = AppConfig.model_validate(cfg.model_dump())
+    assert cfg.backup.targets[0].secret_access_key == "S3CR3T-qq" and "S3CR3T" not in str(cfg.model_dump())

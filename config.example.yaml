@@ -1,5 +1,6 @@
 # eegabrechnung Backup & Replikation – Beispielkonfiguration
-# Geheimnisse können als ${VARIABLE} aus der Umgebung (.env) kommen.
+# Wird normalerweise über die Weboberfläche (Formular) gepflegt.
+# Passwörter stehen NUR in der .env, Namen: siehe Konfigurationsseite.
 
 timezone: Europe/Vienna
 
@@ -12,10 +13,9 @@ instances:
       # Mit tunnel: true baut die Appliance dorthin einen SSH-Tunnel auf.
       url: http://127.0.0.1:8101
       email: backup@eeg-wienergy.at        # Benutzer mit Rolle admin
-      password: ${PRIMARY_API_PASSWORD}
     tunnel: true
     ssh:
-      host: eegabrechnung.local            # Hostname/IP, Tailscale-Name, …
+      host: host.docker.internal           # dieser Rechner; sonst Hostname/IP, Tailscale-Name, …
       port: 22
       user: eegbackup                      # muss "docker" ausführen dürfen (docker-Gruppe)
     host_access: ssh                       # ssh | local | none
@@ -30,7 +30,6 @@ instances:
     api:
       url: http://127.0.0.1:8101
       email: backup@eeg-wienergy.at
-      password: ${STANDBY_API_PASSWORD}
     tunnel: true
     ssh:
       host: standby.example.at
@@ -63,15 +62,14 @@ backup:
   #    host: 192.168.1.20
   #    share: backup
   #    path: eegabrechnung
-  #    user: eegbackup
-  #    password: geheim
+  #    user: eegbackup                  # Passwort: TARGET_NAS_PASSWORD in .env
   #  - name: storagebox
   #    type: sftp
   #    host: u123456.your-storagebox.de
   #    port: 23
   #    user: u123456
-  #    path: eegabrechnung            # ohne password: SSH-Schlüssel der Appliance
-  #    encrypt_password: ${BACKUP_ENCRYPT_PASSWORD}
+  #    path: eegabrechnung            # ohne TARGET_STORAGEBOX_PASSWORD: SSH-Schlüssel der Appliance
+  #    encrypt: true                  # mit BACKUP_ENCRYPT_PASSWORD aus .env
   #  - name: s3
   #    type: s3
   #    provider: Other
@@ -80,8 +78,7 @@ backup:
   #    bucket: eeg-backup
   #    path: eegabrechnung
   #    access_key_id: AKIA...
-  #    secret_access_key: ...
-  #    encrypt_password: ${BACKUP_ENCRYPT_PASSWORD}
+  #    encrypt: true                  # Secret Key: TARGET_S3_SECRET_KEY in .env
   #    retention: { keep_last: 3, daily: 14, weekly: 8, monthly: 24, yearly: 5 }
   #  - name: usb
   #    type: local
@@ -114,7 +111,6 @@ websites:
   #    protocol: ftps                      # ftp | ftps (explizit, Port 21) | ftps-implicit (990) | sftp
   #    host: ftp.example.at
   #    user: web123
-  #    password: ${WEBSITE_WIENERGY_PASSWORD}
   #    path: /                             # Wurzel der Website, z. B. /htdocs oder /html
   #    exclude: ["cache/**", "*.log"]      # rclone-Filter
   #    # insecure_tls: true                # nur bei selbstsigniertem Zertifikat des Providers
@@ -123,7 +119,6 @@ websites:
   #    protocol: sftp
   #    host: ssh.example.at
   #    user: rehs
-  #    password: ${WEBSITE_HEILIGENSTADT_PASSWORD}
   #    path: /var/www/html
 
 notifications:
@@ -134,6 +129,5 @@ notifications:
   #   host: smtp.example.at
   #   port: 587
   #   user: office@eeg-wienergy.at
-  #   password: ...
   #   sender: office@eeg-wienergy.at
   #   to: [office@eeg-wienergy.at]

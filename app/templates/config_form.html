@@ -1,0 +1,455 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="cfg-head">
+  <h1>Konfiguration</h1>
+  <div class="small"><a href="/config/yaml">Expertenansicht (YAML)</a></div>
+</div>
+{% if note %}<div class="note">{{ note }}</div>{% endif %}
+<div id="msg"></div>
+
+<div id="form"></div>
+
+<section class="card cfg">
+  <h2>SSH-Schlüssel dieser Appliance</h2>
+  <p class="muted">Damit die Appliance auf die Rechner mit eegabrechnung (und ggf. einen SFTP-Speicherort) zugreifen darf,
+    diesen Schlüssel dort beim Backup-Benutzer in <code>~/.ssh/authorized_keys</code> eintragen (Anleitung im README).</p>
+  <pre class="key" id="pubkey">{{ pubkey }}</pre>
+  <button type="button" class="secondary" onclick="copyText(document.getElementById('pubkey').textContent, this)">Kopieren</button>
+</section>
+
+<div class="savebar">
+  <button type="button" id="save" onclick="save()">Speichern</button>
+  <form method="post" action="/test" style="display:inline"><button class="secondary">Verbindung testen</button></form>
+  <span id="savestate" class="muted small"></span>
+</div>
+
+<script>
+const S = {{ data|tojson }};
+const ENVSET = new Set({{ env_set|tojson }});
+
+// ------------------------------------------------------------ Hilfen
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const P = (p) => esc(JSON.stringify(p));
+function get(p) { return p.reduce((o, k) => (o == null ? undefined : o[k]), S); }
+function set(p, v) {
+  let o = S;
+  for (let i = 0; i < p.length - 1; i++) {
+    if (o[p[i]] == null) o[p[i]] = typeof p[i + 1] === "number" ? [] : {};
+    o = o[p[i]];
+  }
+  o[p[p.length - 1]] = v;
+}
+function envName(...parts) {
+  return parts.filter(Boolean).map(x => String(x).replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase()).join("_");
+}
+function slug(v) { return String(v || "").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase(); }
+function envBadge(v, required = true, hint = "") {
+  const ok = ENVSET.has(v);
+  return `<div class="env ${ok ? "ok" : (required ? "missing" : "opt")}">
+    <span>${ok ? "✓" : (required ? "✗" : "–")}</span> Passwort in der .env: <code>${v}=…</code>
+    <em>${ok ? "gesetzt" : (required ? "fehlt" : "optional")}${hint ? " · " + hint : ""}</em></div>`;
+}
+
+// ------------------------------------------------------------ Bausteine
+function text(label, p, opt = {}) {
+  const v = get(p);
+  return `<label class="f ${opt.wide ? "wide" : ""}"><span>${label}</span>
+    <input type="${opt.type || "text"}" data-p="${P(p)}" data-t="${opt.num ? "num" : (opt.slug ? "slug" : "str")}"
+      value="${esc(v ?? "")}" placeholder="${esc(opt.ph || "")}" ${opt.rr ? 'data-rr="1"' : ""}>
+    ${opt.help ? `<small>${opt.help}</small>` : ""}</label>`;
+}
+function num(label, p, opt = {}) { return text(label, p, { ...opt, type: "number", num: true }); }
+function lines(label, p, opt = {}) {
+  const v = (get(p) || []).join("\n");
+  return `<label class="f wide"><span>${label}</span>
+    <textarea rows="${opt.rows || 3}" data-p="${P(p)}" data-t="lines" placeholder="${esc(opt.ph || "")}">${esc(v)}</textarea>
+    ${opt.help ? `<small>${opt.help}</small>` : ""}</label>`;
+}
+function toggle(label, p, opt = {}) {
+  const v = opt.checked !== undefined ? opt.checked : (opt.invert ? !get(p) : !!get(p));
+  return `<label class="sw ${opt.big ? "big" : ""}"><input type="checkbox" data-p="${P(p)}" data-t="${opt.invert ? "nbool" : "bool"}"
+    ${v ? "checked" : ""} ${opt.rr !== false ? 'data-rr="1"' : ""}><i></i><span>${label}</span></label>
+    ${opt.help ? `<small class="swhelp">${opt.help}</small>` : ""}`;
+}
+function radios(label, p, options, opt = {}) {
+  const v = get(p) ?? opt.def;
+  return `<div class="f wide"><span>${label}</span><div class="radios">` + options.map(([val, txt, sub]) =>
+    `<label class="radio ${v === val ? "on" : ""}"><input type="radio" name="${P(p)}" data-p="${P(p)}" data-t="radio"
+      value="${esc(val)}" ${v === val ? "checked" : ""} data-rr="1"><b>${txt}</b>${sub ? `<small>${sub}</small>` : ""}</label>`
+  ).join("") + `</div></div>`;
+}
+function select(label, p, options) {
+  const v = get(p);
+  return `<label class="f"><span>${label}</span><select data-p="${P(p)}" data-t="str">` +
+    options.map(([val, txt]) => `<option value="${esc(val)}" ${v === val ? "selected" : ""}>${txt}</option>`).join("") +
+    `</select></label>`;
+}
+
+// ------------------------------------------------------------ Zeitplan
+const DAYS = [["1","Montag"],["2","Dienstag"],["3","Mittwoch"],["4","Donnerstag"],["5","Freitag"],["6","Samstag"],["0","Sonntag"]];
+const SCHED = {};
+function parseCron(c) {
+  let m;
+  c = (c || "").trim();
+  if ((m = c.match(/^(\d+) (\d+) \* \* \*$/))) return { mode: "daily", h: +m[2], m: +m[1] };
+  if ((m = c.match(/^(\d+) \*\/(\d+) \* \* \*$/))) return { mode: "hours", every: +m[2], m: +m[1] };
+  if ((m = c.match(/^(\d+) (\d+) \* \* ([0-6])$/))) return { mode: "weekly", h: +m[2], m: +m[1], day: m[3] };
+  return { mode: "custom", cron: c };
+}
+function buildCron(s) {
+  if (s.mode === "daily") return `${s.m} ${s.h} * * *`;
+  if (s.mode === "hours") return `${s.m || 0} */${s.every} * * *`;
+  if (s.mode === "weekly") return `${s.m} ${s.h} * * ${s.day}`;
+  return s.cron || "";
+}
+const hhmm = (s) => `${String(s.h ?? 2).padStart(2, "0")}:${String(s.m ?? 0).padStart(2, "0")}`;
+function schedule(label, p) {
+  const key = JSON.stringify(p);
+  if (!SCHED[key]) SCHED[key] = parseCron(get(p));
+  const s = SCHED[key];
+  const r = (val, txt) => `<label class="radio ${s.mode === val ? "on" : ""}"><input type="radio" name="sch${esc(key)}"
+     data-sched="${esc(key)}" data-k="mode" value="${val}" ${s.mode === val ? "checked" : ""}><b>${txt}</b></label>`;
+  let detail = "";
+  if (s.mode === "daily") detail = `um <input type="time" data-sched="${esc(key)}" data-k="time" value="${hhmm(s)}"> Uhr`;
+  if (s.mode === "weekly") detail = `jeden <select data-sched="${esc(key)}" data-k="day">${DAYS.map(([v, t]) =>
+      `<option value="${v}" ${s.day === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+      um <input type="time" data-sched="${esc(key)}" data-k="time" value="${hhmm(s)}"> Uhr`;
+  if (s.mode === "hours") detail = `alle <select data-sched="${esc(key)}" data-k="every">${[1,2,3,4,6,8,12].map(n =>
+      `<option ${s.every === n ? "selected" : ""}>${n}</option>`).join("")}</select> Stunden`;
+  if (s.mode === "custom") detail = `Cron-Ausdruck <input data-sched="${esc(key)}" data-k="cron" value="${esc(s.cron)}" placeholder="15 2 * * *">`;
+  return `<div class="f wide"><span>${label}</span><div class="radios">${r("daily", "täglich")}${r("hours", "mehrmals täglich")}
+    ${r("weekly", "wöchentlich")}${r("custom", "eigener Zeitplan")}</div><div class="sched">${detail}</div></div>`;
+}
+
+// ------------------------------------------------------------ Abschnitte
+function instance(key, title, isStandby) {
+  const base = ["instances", key];
+  if (!get(base)) set(base, { label: isStandby ? "Standby" : "Produktion", api: { url: "http://127.0.0.1:8101", email: "" },
+                              tunnel: true, host_access: "ssh", ssh: { host: "", port: 22, user: "eegbackup" },
+                              compose: { dir: "/srv/eegabrechnung" } });
+  if (!get([...base, "ssh"])) set([...base, "ssh"], { host: "host.docker.internal", port: 22, user: "eegbackup" });
+  const here = get([...base, "ssh", "host"]) === "host.docker.internal";
+  const hostAccess = get([...base, "host_access"]) !== "none";
+  return `<div class="grid">
+    ${text("Bezeichnung", [...base, "label"])}
+    <div class="f wide"><span>Wo läuft eegabrechnung${isStandby ? " (Standby)" : ""}?</span><div class="radios">
+      <label class="radio ${here ? "on" : ""}"><input type="radio" name="where-${key}" data-where="${key}" value="here" ${here ? "checked" : ""}>
+        <b>auf diesem Rechner</b><small>gleicher Server wie diese Appliance</small></label>
+      <label class="radio ${!here ? "on" : ""}"><input type="radio" name="where-${key}" data-where="${key}" value="other" ${!here ? "checked" : ""}>
+        <b>auf einem anderen Rechner</b><small>Verbindung per SSH</small></label>
+    </div></div>
+    ${!here ? text("Rechnername oder IP-Adresse", [...base, "ssh", "host"], { ph: "z. B. 192.168.1.50 oder standby.example.at" }) : ""}
+    ${text("SSH-Benutzer", [...base, "ssh", "user"], { help: "Benutzer auf dem Rechner, bei dem der Schlüssel unten eingetragen ist" })}
+    ${num("SSH-Port", [...base, "ssh", "port"])}
+    ${text("Verzeichnis von eegabrechnung", [...base, "compose", "dir"], { ph: "/srv/eegabrechnung" })}
+    ${text("Benutzer in eegabrechnung (E-Mail)", [...base, "api", "email"], { help: "Benutzer mit Rolle admin", rr: true })}
+    <div class="f wide">${envBadge(envName(key, "api", "password"))}</div>
+    <div class="f wide">${toggle(isStandby ? "Version mit der Produktion vergleichen (Host-Zugriff)"
+                                            : "Datenbank, Rechnungs-PDFs und Einstellungen mitsichern (Host-Zugriff)",
+                      [...base, "host_access"], { rr: true, checked: hostAccess })}</div>
+    <details class="f wide adv"><summary>Erweitert</summary><div class="grid">
+      ${text("API-Adresse auf dem Rechner", [...base, "api", "url"], { help: "Standard: http://127.0.0.1:8101" })}
+      ${toggle("docker nur mit sudo ausführen", [...base, "compose", "docker"],
+               { rr: false, checked: (get([...base, "compose", "docker"]) || "docker").startsWith("sudo") })}
+    </div></details>
+  </div>`;
+}
+
+function targetCard(t, i) {
+  const p = ["backup", "targets", i];
+  const name = t.name || "";
+  let f = "";
+  if (t.type === "smb") f = text("Server (Name oder IP)", [...p, "host"], { ph: "192.168.1.20" }) +
+      text("Freigabe", [...p, "share"], { ph: "backup" }) + text("Unterordner", [...p, "path"]) +
+      text("Benutzer", [...p, "user"]) + text("Domäne (optional)", [...p, "domain"]) +
+      `<div class="f wide">${envBadge(envName("target", name, "password"))}</div>`;
+  if (t.type === "sftp") f = text("Server", [...p, "host"], { ph: "u123456.your-storagebox.de" }) +
+      num("Port", [...p, "port"], { ph: "22" }) + text("Benutzer", [...p, "user"]) + text("Ordner", [...p, "path"]) +
+      `<div class="f wide">${envBadge(envName("target", name, "password"), false, "ohne Passwort wird der SSH-Schlüssel unten verwendet")}</div>`;
+  if (t.type === "s3") f = select("Anbieter", [...p, "provider"], [["Other", "anderer / S3-kompatibel"], ["AWS", "Amazon S3"],
+        ["Wasabi", "Wasabi"], ["Minio", "MinIO"], ["Cloudflare", "Cloudflare R2"], ["IDrive", "IDrive e2"]]) +
+      text("Endpunkt", [...p, "endpoint"], { ph: "https://s3.eu-central-1.wasabisys.com" }) + text("Region", [...p, "region"]) +
+      text("Bucket", [...p, "bucket"]) + text("Unterordner", [...p, "path"]) + text("Access Key ID", [...p, "access_key_id"]) +
+      `<div class="f wide">${envBadge(envName("target", name, "secret_key"))}</div>`;
+  if (t.type === "local") f = text("Ordner im Container", [...p, "path"], { ph: "/data/usb", help: "Laufwerk muss in docker-compose.yaml eingehängt sein" });
+  return `<div class="item">
+    <div class="item-head">${toggle("aktiv", [...p, "enabled"], { rr: false })}
+      <button type="button" class="link" data-del="${P(["backup", "targets"])}" data-i="${i}">entfernen</button></div>
+    <div class="grid">
+      ${text("Name", [...p, "name"], { slug: true, rr: true, help: "nur Buchstaben, Ziffern, - und _" })}
+      ${radios("Art", [...p, "type"], [["smb", "NAS / Windows-Freigabe"], ["sftp", "SFTP-Server"], ["s3", "S3-Cloudspeicher"], ["local", "Laufwerk / Ordner"]])}
+      ${f}
+      <div class="f wide">${toggle("verschlüsselt speichern", [...p, "encrypt"], {})}
+        ${t.encrypt ? envBadge("BACKUP_ENCRYPT_PASSWORD", true, "gut aufbewahren – ohne Passwort keine Wiederherstellung") : ""}</div>
+    </div></div>`;
+}
+
+function siteCard(w, i) {
+  const p = ["websites", "sites", i];
+  const proto = w.protocol || "ftps";
+  return `<div class="item">
+    <div class="item-head">${toggle("aktiv", [...p, "enabled"], { rr: false })}
+      <button type="button" class="link" data-del="${P(["websites", "sites"])}" data-i="${i}">entfernen</button></div>
+    <div class="grid">
+      ${text("Kurzname", [...p, "name"], { slug: true, rr: true, help: "z. B. wienergy" })}
+      ${text("Bezeichnung", [...p, "label"], { ph: "eeg-wienergy.at" })}
+      ${radios("Verbindung", [...p, "protocol"], [["ftps", "FTPS", "verschlüsselt, empfohlen"], ["ftp", "FTP", "unverschlüsselt"],
+          ["ftps-implicit", "FTPS implizit", "Port 990"], ["sftp", "SFTP", "über SSH"]], { def: "ftps" })}
+      ${text("Server", [...p, "host"], { ph: "ftp.example.at" })}
+      ${num("Port (optional)", [...p, "port"])}
+      ${text("Benutzer", [...p, "user"])}
+      ${text("Verzeichnis der Website", [...p, "path"], { ph: "/", help: "z. B. / oder /htdocs" })}
+      ${lines("Nicht sichern", [...p, "exclude"], { ph: "cache/**\n*.log", help: "ein Muster pro Zeile" })}
+      <div class="f wide">${envBadge(envName("website", w.name, "password"), proto !== "sftp",
+          proto === "sftp" ? "ohne Passwort wird der SSH-Schlüssel verwendet" : "")}</div>
+      ${proto.startsWith("ftps") ? `<div class="f wide">${toggle("selbst ausgestelltes Zertifikat des Providers akzeptieren", [...p, "insecure_tls"], { rr: false })}</div>` : ""}
+    </div></div>`;
+}
+
+function retention(p) {
+  return `<div class="f wide"><span>Aufbewahrung</span><div class="ret">
+    ${num("neueste immer", [...p, "keep_last"])}${num("Tage", [...p, "daily"])}${num("Wochen", [...p, "weekly"])}
+    ${num("Monate", [...p, "monthly"])}${num("Jahre", [...p, "yearly"])}</div>
+    <small>Je Tag/Woche/Monat/Jahr bleibt die letzte Sicherung erhalten, z. B. 7 Tage + 4 Wochen + 12 Monate.</small></div>`;
+}
+
+function secretsBox() {
+  const need = [];
+  const add = (v, what, req = true) => need.push([v, what, req]);
+  add(envName("primary", "api", "password"), "eegabrechnung Produktion");
+  if (S.replication?.enabled) add(envName(S.replication.target || "standby", "api", "password"), "eegabrechnung Standby");
+  (S.backup?.targets || []).forEach(t => {
+    if (t.type === "smb") add(envName("target", t.name, "password"), `Speicherort ${t.name}`);
+    if (t.type === "sftp") add(envName("target", t.name, "password"), `Speicherort ${t.name}`, false);
+    if (t.type === "s3") add(envName("target", t.name, "secret_key"), `Speicherort ${t.name}`);
+  });
+  if ((S.backup?.targets || []).some(t => t.encrypt)) add("BACKUP_ENCRYPT_PASSWORD", "Verschlüsselung");
+  if (S.websites?.enabled) (S.websites.sites || []).forEach(w =>
+    add(envName("website", w.name, "password"), `Website ${w.label || w.name}`, w.protocol !== "sftp"));
+  if (S.notifications?.email) add("SMTP_PASSWORD", "E-Mail-Versand", !!S.notifications.email.user);
+  const missing = need.filter(([v, , r]) => r && !ENVSET.has(v));
+  const snippet = need.filter(([v]) => !ENVSET.has(v)).map(([v, w]) => `${v}=        # ${w}`).join("\n");
+  return `<section class="card cfg ${missing.length ? "warnbox" : ""}">
+    <h2>Passwörter (.env)</h2>
+    <p class="muted">Passwörter werden <b>nur</b> in der Datei <code>.env</code> neben <code>docker-compose.yaml</code> eingetragen –
+      nie hier. Danach den Container neu starten: <code>docker compose up -d</code>.</p>
+    <table class="envtab">${need.map(([v, w, r]) => `<tr><td>${ENVSET.has(v) ? '<span class="st st-ok">gesetzt</span>'
+      : (r ? '<span class="st st-failed">fehlt</span>' : '<span class="st">optional</span>')}</td><td><code>${v}</code></td><td>${esc(w)}</td></tr>`).join("")}</table>
+    ${snippet ? `<p class="small muted">Fehlende Zeilen für die .env:</p><pre class="key" id="envsnip">${esc(snippet)}</pre>
+      <button type="button" class="secondary" onclick="copyText(document.getElementById('envsnip').textContent, this)">Kopieren</button>` : ""}
+  </section>`;
+}
+
+function render() {
+  // Fokus und Cursor über das Neuzeichnen retten
+  const a = document.activeElement, fp = a && (a.dataset?.p || a.dataset?.sched);
+  const fk = a?.dataset?.k, sel = (a && "selectionStart" in a) ? [a.selectionStart, a.selectionEnd] : null;
+  draw();
+  if (fp) {
+    const q = [...document.querySelectorAll("[data-p],[data-sched]")].find(x =>
+      (x.dataset.p || x.dataset.sched) === fp && (x.dataset.k || "") === (fk || "") && x.type !== "radio");
+    if (q) { q.focus(); try { if (sel && q.setSelectionRange) q.setSelectionRange(sel[0], sel[1]); } catch (e) {} }
+  }
+}
+function draw() {
+  const b = S.backup || (S.backup = {}), r = S.replication || (S.replication = {}),
+        w = S.websites || (S.websites = { sites: [] }), n = S.notifications || (S.notifications = {});
+  if (!r.target) r.target = "standby";
+  const email = n.email;
+  $("form").innerHTML = `
+  ${secretsBox()}
+
+  <section class="card cfg"><h2>1 · eegabrechnung (Produktion)</h2>${instance("primary", "Produktion", false)}</section>
+
+  <section class="card cfg"><h2>2 · Backup</h2>
+    ${toggle("Automatisches Backup", ["backup", "enabled"], { big: true })}
+    ${b.enabled !== false ? `<div class="grid">
+      ${schedule("Wann?", ["backup", "schedule"])}
+      <div class="f wide"><span>Was wird gesichert?</span><div class="checks">
+        ${toggle("Export jeder Energiegemeinschaft (über die App)", ["backup", "eeg_export", "enabled"], { rr: false })}
+        ${toggle("komplette Datenbank", ["backup", "database", "enabled"], { rr: false })}
+        ${toggle("Dateien (Rechnungs-PDFs, Dokumente, Anhänge)", ["backup", "files", "enabled"], { rr: false })}
+        ${toggle("Einstellungen von eegabrechnung (.env, Compose, Caddy)", ["backup", "app_config", "enabled"], { rr: false })}
+      </div></div>
+      ${lines("Energiegemeinschaften nicht sichern", ["backup", "eegs", "exclude"], { ph: "Name oder ID, eine pro Zeile", help: "leer = alle sichern" })}
+      ${retention(["backup", "retention"])}
+    </div>` : ""}
+  </section>
+
+  <section class="card cfg"><h2>3 · Speicherorte für die Backups</h2>
+    <p class="muted">Zusätzlich zur Kopie auf diesem Rechner. Mindestens ein Speicherort außer Haus wird empfohlen.</p>
+    ${(b.targets || []).map(targetCard).join("") || '<p class="muted">Noch keiner – nur lokale Kopie.</p>'}
+    <button type="button" class="secondary" data-add="target">+ Speicherort hinzufügen</button>
+  </section>
+
+  <section class="card cfg"><h2>4 · Standby-Abrechnung</h2>
+    ${toggle("Energiegemeinschaften regelmäßig in eine Standby-Instanz übertragen", ["replication", "enabled"], { big: true })}
+    ${r.enabled ? `<div class="grid">
+      ${schedule("Wann?", ["replication", "schedule"])}
+      ${toggle("fehlende Energiegemeinschaften in der Standby automatisch anlegen", ["replication", "auto_create"], { rr: false })}
+      ${radios("Wenn eine Gemeinschaft zu groß ist (über 250 MB)", ["replication", "oversize"],
+          [["fail", "nicht übertragen", "und als Fehler melden"], ["without_readings", "ohne Messwerte übertragen", "Messwerte in der Standby bleiben alt"]], { def: "fail" })}
+      ${lines("Nicht übertragen", ["replication", "eegs", "exclude"], { ph: "Name oder ID, eine pro Zeile" })}
+    </div><h3>Standby-Instanz</h3>${instance(r.target, "Standby", true)}` : ""}
+  </section>
+
+  <section class="card cfg"><h2>5 · Websites der Energiegemeinschaften</h2>
+    ${toggle("Websites automatisch sichern", ["websites", "enabled"], { big: true })}
+    ${w.enabled ? `<div class="grid">
+      ${schedule("Wann?", ["websites", "schedule"])}
+      ${toggle("auch auf die Speicherorte oben kopieren", ["websites", "upload_to_targets"], { rr: false })}
+      ${retention(["websites", "retention"])}
+    </div>
+    ${(w.sites || []).map(siteCard).join("")}
+    <button type="button" class="secondary" data-add="site">+ Website hinzufügen</button>` : ""}
+  </section>
+
+  <section class="card cfg"><h2>6 · Benachrichtigung</h2><div class="grid">
+    ${radios("Wann benachrichtigen?", ["notifications", "send"], [["failure", "nur bei Problemen"], ["always", "nach jedem Lauf"], ["never", "nie"]], { def: "failure" })}
+    <div class="f wide">${toggle("per E-Mail", ["notifications", "email"], { rr: true })}</div>
+    ${email ? `
+      ${text("Mailserver (SMTP)", ["notifications", "email", "host"], { ph: "smtp.example.at" })}
+      ${num("Port", ["notifications", "email", "port"])}
+      ${radios("Verschlüsselung", ["notifications", "email", "_sec"], [["starttls", "STARTTLS", "meist Port 587"], ["ssl", "SSL/TLS", "meist Port 465"], ["none", "keine"]])}
+      ${text("Benutzer", ["notifications", "email", "user"], { rr: true })}
+      ${text("Absender", ["notifications", "email", "sender"], { ph: "office@example.at" })}
+      ${lines("Empfänger", ["notifications", "email", "to"], { ph: "eine Adresse pro Zeile", rows: 2 })}
+      <div class="f wide">${envBadge("SMTP_PASSWORD", !!email.user)}</div>` : ""}
+    ${text("Healthcheck-Adresse (optional)", ["notifications", "healthcheck_url"], { wide: true, ph: "https://hc-ping.com/…", help: "wird nach jedem Backup aufgerufen – meldet sich, wenn ein Backup ausbleibt" })}
+    ${text("Webhook (optional)", ["notifications", "webhook_url"], { wide: true })}
+  </div></section>
+
+  <section class="card cfg"><h2>7 · Allgemein</h2><div class="grid">
+    ${select("Zeitzone", ["timezone"], [["Europe/Vienna", "Europe/Vienna"], ["Europe/Berlin", "Europe/Berlin"], ["Europe/Zurich", "Europe/Zurich"], ["UTC", "UTC"]])}
+  </div></section>`;
+}
+
+// E-Mail: Verschlüsselung als ein Auswahlfeld darstellen
+function emailToUi() {
+  const e = S.notifications?.email;
+  if (e && !e._sec) e._sec = e.ssl ? "ssl" : (e.starttls === false ? "none" : "starttls");
+}
+function emailFromUi(o) {
+  const e = o.notifications?.email;
+  if (e) { e.ssl = e._sec === "ssl"; e.starttls = e._sec === "starttls"; delete e._sec; }
+}
+
+// ------------------------------------------------------------ Ereignisse
+document.addEventListener("change", onInput);
+document.addEventListener("input", (ev) => { if (ev.target.matches("input[type=text],input[type=number],input:not([type]),textarea")) onInput(ev, true); });
+function onInput(ev, typing) {
+  const el = ev.target;
+  if (el.dataset.where) {
+    const k = el.dataset.where;
+    set(["instances", k, "ssh", "host"], el.value === "here" ? "host.docker.internal" : "");
+    set(["instances", k, "tunnel"], true);
+    if (get(["instances", k, "host_access"]) === "local") set(["instances", k, "host_access"], "ssh");
+    return render();
+  }
+  if (el.dataset.sched) {
+    const key = el.dataset.sched, s = SCHED[key], k = el.dataset.k;
+    if (k === "mode") {
+      s.mode = el.value;
+      if (s.mode === "hours" && !s.every) s.every = 6;
+      if (s.mode === "weekly" && !s.day) s.day = "1";
+      if (s.h == null) { s.h = 2; s.m = 15; }
+      if (s.mode === "custom") s.cron = get(JSON.parse(key));
+    } else if (k === "time") { const [h, m] = el.value.split(":"); s.h = +h; s.m = +m; }
+    else if (k === "every") s.every = +el.value;
+    else s[k] = el.value;
+    set(JSON.parse(key), buildCron(s));
+    if (k === "mode") render();
+    return;
+  }
+  if (!el.dataset.p) return;
+  const p = JSON.parse(el.dataset.p), t = el.dataset.t;
+  let v = el.value;
+  if (t === "num") v = v === "" ? null : Number(v);
+  if (t === "slug") { v = slug(v); if (!typing) el.value = v; }
+  if (t === "lines") v = v.split("\n").map(x => x.trim()).filter(Boolean);
+  if (t === "bool") {
+    const last = p[p.length - 1];
+    if (last === "host_access") v = el.checked ? "ssh" : "none";
+    else if (last === "docker") v = el.checked ? "sudo docker" : "docker";
+    else if (last === "email") v = el.checked ? { host: "", port: 587, starttls: true, ssl: false, sender: "", to: [], _sec: "starttls" } : null;
+    else v = el.checked;
+  }
+  set(p, v);
+  // Schalter, Optionsknöpfe und Auswahllisten zeichnen sofort neu; Textfelder erst beim Verlassen
+  const isText = el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["checkbox", "radio"].includes(el.type));
+  if (el.dataset.rr && !typing && !isText) render();
+  markDirty();
+}
+// Nach dem Verlassen eines Namensfelds neu zeichnen (Passwort-Namen aktualisieren) –
+// verzögert, damit ein gleichzeitiger Klick nicht verloren geht.
+document.addEventListener("focusout", (ev) => {
+  const el = ev.target;
+  if (el.dataset && el.dataset.rr && el.tagName === "INPUT" && el.type !== "checkbox" && el.type !== "radio")
+    setTimeout(render, 200);
+});
+document.addEventListener("click", (ev) => {
+  const el = ev.target;
+  if (el.dataset.del) {
+    const p = JSON.parse(el.dataset.del), list = get(p);
+    if (confirm("Wirklich entfernen?")) { list.splice(+el.dataset.i, 1); render(); markDirty(); }
+  }
+  if (el.dataset.add === "target") {
+    const n = (S.backup.targets || []).length;
+    (S.backup.targets = S.backup.targets || []).push({ name: n ? `ziel${n + 1}` : "nas", type: "smb", enabled: true,
+      path: "eegabrechnung-backup", encrypt: false, provider: "Other" });
+    render(); markDirty();
+  }
+  if (el.dataset.add === "site") {
+    const n = (S.websites.sites || []).length;
+    (S.websites.sites = S.websites.sites || []).push({ name: n ? `website${n + 1}` : "website", label: "", protocol: "ftps",
+      host: "", user: "", path: "/", exclude: [], enabled: true, insecure_tls: false });
+    render(); markDirty();
+  }
+});
+let dirty = false;
+function markDirty() { dirty = true; $("savestate").textContent = "Ungespeicherte Änderungen"; }
+window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+
+function clean(o) {  // leere Felder nicht speichern
+  if (Array.isArray(o)) return o.map(clean);
+  if (o && typeof o === "object") {
+    const r = {};
+    for (const [k, v] of Object.entries(o)) {
+      if (v === "" || v === null || v === undefined) continue;
+      r[k] = clean(v);
+    }
+    return r;
+  }
+  return o;
+}
+async function save() {
+  const out = clean(JSON.parse(JSON.stringify(S)));
+  emailFromUi(out);
+  $("save").disabled = true;
+  $("savestate").textContent = "Speichere …";
+  try {
+    const res = await fetch("/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(out) });
+    const j = await res.json();
+    if (j.ok) {
+      dirty = false;
+      const miss = (j.secrets || []).filter(x => x.required && !x.set);
+      $("msg").innerHTML = `<div class="note">Gespeichert, Zeitpläne neu geladen.${miss.length ?
+        ` Es fehlen noch ${miss.length} Passwort-Einträge in der .env (siehe oben).` : ""}${j.warning ? " " + esc(j.warning) : ""}</div>`;
+      $("savestate").textContent = "Gespeichert";
+    } else {
+      $("msg").innerHTML = `<div class="alert"><b>Nicht gespeichert:</b><ul>${j.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul></div>`;
+      $("savestate").textContent = "Fehler – siehe oben";
+    }
+  } catch (e) {
+    $("msg").innerHTML = `<div class="alert">Speichern fehlgeschlagen: ${esc(e)}</div>`;
+  }
+  $("save").disabled = false;
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+function copyText(t, btn) { navigator.clipboard.writeText(t).then(() => { btn.textContent = "Kopiert"; setTimeout(() => btn.textContent = "Kopieren", 1500); }); }
+
+emailToUi();
+render();
+</script>
+{% endblock %}
