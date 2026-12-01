@@ -3,18 +3,45 @@
 case "$1" in
   ps)
     case "$*" in
-      *" -aq "*) echo "c1 c2 c3" ;;
-      *" -a "*) printf 'app-eegabrechnung-postgres-1|running|Up 3 days\napp-eegabrechnung-api-1|running|Up 3 days\napp-eegabrechnung-web-1|running|Up 3 days\n' ;;
+      *" -aq"*) echo "c1 c2 c3 c4 c5" ;;
+      *Image*) printf 'app-eegabrechnung-postgres-1|postgres:16-alpine|running|Up 3 days|app|eegabrechnung-postgres\n'
+               printf 'app-eegabrechnung-api-1|app-eegabrechnung-api|running|Up 3 days|app|eegabrechnung-api\n'
+               printf 'wienergy-prognose|wienergy-prognose:latest|running|Up 2 days|wienergy-prognose|prognose\n'
+               printf 'prognose-db|postgres:16|running|Up 2 days|wienergy-prognose|db\n'
+               printf 'portainer|portainer/portainer-ce:lts|running|Up 3 days||\n'
+               printf 'wienergy-eegabrechnung-backup|eegabrechnung-backup:local|running|Up 5 minutes|eegabrechnung-backup|eegabrechnung-backup\n' ;;
+      *" -a "*) printf 'app-eegabrechnung-postgres-1|running|Up 3 days\napp-eegabrechnung-api-1|running|Up 3 days\napp-eegabrechnung-web-1|running|Up 3 days\nwienergy-prognose|running|Up 2 days\nprognose-db|running|Up 2 days\n' ;;
       *com.docker.compose.service=eegabrechnung-postgres*) echo "app|${FAKE_COMPOSE_DIR}|app-eegabrechnung-postgres-1" ;;
       *) exit 1 ;;
     esac ;;
   inspect)
-    printf '/app-eegabrechnung-postgres-1|bind|/srv/eegabrechnung/postgres|/var/lib/postgresql/data|true\n'
-    printf '/app-eegabrechnung-api-1|volume|app_eegabrechnung_invoice_data|/data/invoices|true\n'
-    printf '/app-eegabrechnung-api-1|bind|/srv/eegabrechnung/data/documents|/data/documents|true\n'
-    printf '/app-eegabrechnung-api-1|volume|app_eegabrechnung_invoice_data|/data/invoices2|true\n'
-    printf '/app-eegabrechnung-caddy-1|bind|/srv/eegabrechnung/app/caddy/Caddyfile|/etc/caddy/Caddyfile|false\n'
-    printf '/app-eegabrechnung-web-1|bind|/var/run/docker.sock|/var/run/docker.sock|true\n' ;;
+    case "$*" in
+      *"len .Mounts"*) printf '/wienergy-prognose|2\n/prognose-db|1\n/portainer|2\n' ;;
+      *--format*)
+        printf '/app-eegabrechnung-postgres-1|bind|/srv/eegabrechnung/postgres|/var/lib/postgresql/data|true\n'
+        printf '/app-eegabrechnung-api-1|volume|app_eegabrechnung_invoice_data|/data/invoices|true\n'
+        printf '/app-eegabrechnung-api-1|bind|/srv/eegabrechnung/data/documents|/data/documents|true\n'
+        printf '/app-eegabrechnung-api-1|volume|app_eegabrechnung_invoice_data|/data/invoices2|true\n'
+        printf '/app-eegabrechnung-caddy-1|bind|/srv/eegabrechnung/app/caddy/Caddyfile|/etc/caddy/Caddyfile|false\n'
+        printf '/app-eegabrechnung-web-1|bind|/var/run/docker.sock|/var/run/docker.sock|true\n' ;;
+      *wienergy-prognose*) cat <<'J'
+[{"Name": "/wienergy-prognose", "State": {"Running": true},
+  "Config": {"Image": "wienergy-prognose:latest", "Labels": {"com.docker.compose.project": "wienergy-prognose",
+    "com.docker.compose.project.working_dir": "/srv/wienergy-prognose",
+    "com.docker.compose.project.config_files": "/srv/wienergy-prognose/docker-compose.yml"}},
+  "Mounts": [{"Type": "volume", "Name": "prognose_data", "Destination": "/data", "RW": true},
+             {"Type": "bind", "Source": "/srv/wienergy-prognose/config.toml", "Destination": "/app/config.toml", "RW": false}]}]
+J
+      ;;
+      *prognose-db*) cat <<'J'
+[{"Name": "/prognose-db", "State": {"Running": true},
+  "Config": {"Image": "postgres:16", "Labels": {"com.docker.compose.project": "wienergy-prognose",
+    "com.docker.compose.project.working_dir": "/srv/wienergy-prognose"}},
+  "Mounts": [{"Type": "volume", "Name": "prognose_pg", "Destination": "/var/lib/postgresql/data", "RW": true}]}]
+J
+      ;;
+      *) echo "[]" ;;
+    esac ;;
   info) echo "/" ;;
   exec)
     case "$*" in

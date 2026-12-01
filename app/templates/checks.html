@@ -39,15 +39,16 @@
 
 {% for eeg, items in groups.items() %}
 <section class="card cfg">
-  <h2>{{ eeg or "Instanz &amp; Appliance"|safe }}</h2>
+  <h2>{{ eeg }}</h2>
   <table class="checks">
   {% for f in items %}
     <tr class="ck-{{ f.status }}">
       <td class="ico">{{ {"ok": "✓", "info": "i", "warn": "!", "fail": "✗"}[f.status] }}</td>
-      <td><b>{{ f.title }}</b>{% if f.detail %}<div class="muted small">{{ f.detail }}</div>{% endif %}</td>
+      <td><b>{% if f.link %}<a href="{{ f.link }}">{{ f.title }}</a>{% else %}{{ f.title }}{% endif %}</b>{% if f.detail %}<div class="muted small">{{ f.detail }}</div>{% endif %}</td>
       <td class="act">{% if f.action and cfg %}
         <form method="post" action="/checks/run" onsubmit="return confirm({{ ('Abrechnungsentwurf für ' ~ eeg ~ ' in eegabrechnung anlegen?') if f.action.action == 'billing_draft' else ('Fehlende Messdaten für ' ~ eeg ~ ' beim Netzbetreiber anfordern?') | tojson }})">
           <input type="hidden" name="action" value="{{ f.action.action }}"><input type="hidden" name="eeg_id" value="{{ f.eeg_id }}">
+          <input type="hidden" name="instance" value="{{ f.action.instance or '' }}">
           <button class="secondary" {% if running %}disabled{% endif %}>{{ f.action.label }}</button></form>{% endif %}</td>
     </tr>
   {% endfor %}

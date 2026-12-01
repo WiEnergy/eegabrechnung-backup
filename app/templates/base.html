@@ -16,7 +16,7 @@
   <nav>
     {% set here = request.url.path %}
     {% for href, label in [("/", "Übersicht"), ("/backups", "Backup"), ("/replication", "Replikation"),
-                           ("/websites", "Website-Backup"), ("/checks", "Prüfungen"), ("/connections", "Verbindungen"),
+                           ("/websites", "Website-Backup"), ("/checks", "Prüfungen"), ("/members", "Mitglieder"), ("/connections", "Verbindungen"),
                            ("/config", "Konfiguration")] %}
       <a href="{{ href }}" class="{{ 'on' if (here == href or (href != '/' and here.startswith(href))) }}">{{ label }}</a>
     {% endfor %}

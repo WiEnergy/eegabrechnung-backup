@@ -29,99 +29,25 @@ def _fmt(n: float) -> str:
 
 def run_backup(cfg: AppConfig, trigger: str = "manual") -> Run:
     bc = cfg.backup
-    inst = cfg.instances[bc.source]
     run = Run("backup", trigger)
     name = datetime.now(timezone.utc).strftime(retention.FMT)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     work = BACKUP_DIR / f".{name}.partial"
     work.mkdir()
-    manifest: dict = {"name": name, "source": bc.source, "source_label": inst.label,
-                      "started_at": datetime.now(timezone.utc).isoformat(), "items": []}
+    sources = cfg.backup_sources
+    manifest: dict = {"name": name, "sources": {k: cfg.label(k) for k in sources},
+                      "started_at": datetime.now(timezone.utc).isoformat(), "items": [], "instances": {}}
     t0 = time.time()
-    run.info(f"Backup {name} von Instanz '{bc.source}' gestartet")
-    fs_warn = same_filesystem_warning(inst)
-    if fs_warn:
-        run.warn(fs_warn)
+    run.info(f"Backup {name} gestartet: " + ", ".join(f"{cfg.label(k)} ({k})" for k in sources))
 
-    def add(kind: str, path: Path, **extra):
-        item = {"kind": kind, "file": str(path.relative_to(work)), "bytes": path.stat().st_size,
-                "sha256": sha256(path), **extra}
+    def add(kind: str, path: Path, source: str, **extra):
+        item = {"kind": kind, "source": source, "file": str(path.relative_to(work)),
+                "bytes": path.stat().st_size, "sha256": sha256(path), **extra}
         manifest["items"].append(item)
         return item
 
-    # 1) EEG-Exporte über die API
-    if bc.eeg_export.enabled:
-        try:
-            with api_endpoint(inst) as url, EegApi(url, inst.api) as api:
-                eegs = [e for e in api.list_eegs() if bc.eegs.matches(str(e["id"]), e.get("name", ""))]
-                run.info(f"{len(eegs)} EEG(s) werden exportiert")
-                for e in eegs:
-                    dest = work / "eeg" / f"{slug(e['name'])}__{e['id']}.json.gz"
-                    try:
-                        t = time.time()
-                        info = api.export(str(e["id"]), dest)
-                        c = info["counts"]
-                        add("eeg_export", dest, eeg_id=str(e["id"]), eeg_name=e["name"],
-                            gemeinschaft_id=e.get("gemeinschaft_id"),
-                            counts={k: v for k, v in c.items() if k != "_meta"})
-                        run.info(
-                            f"EEG '{e['name']}': {c['members']} Mitglieder, {c['meter_points']} Zählpunkte, "
-                            f"{c['invoices']} Rechnungen, {c['readings']} Messwerte – "
-                            f"{_fmt(info['bytes'])} ({_fmt(info['gz_bytes'])} komprimiert) in {time.time()-t:.0f}s")
-                    except Exception as ex:
-                        run.error(f"Export EEG '{e.get('name')}' fehlgeschlagen: {ex}")
-        except Exception as ex:
-            run.error(f"EEG-Export nicht möglich: {ex}")
-
-    # 2) Host-Sicherungen (DB, Volumes, Konfiguration)
-    need_host = bc.database.enabled or bc.files.enabled or bc.app_config.enabled
-    if need_host and inst.host_access == "none":
-        run.warn("Datenbank-/Datei-/Konfigurationsbackup übersprungen: host_access ist 'none'")
-    elif need_host:
-        try:
-            ops = HostOps(inst)
-            disc = ops.discover()
-            manifest["app_version"] = ops.app_version()
-            manifest["compose"] = disc
-            run.info(f"eegabrechnung gefunden: {disc['dir']} (Projekt {disc['project']}, "
-                     f"Datenbank {disc['postgres']}), Version {manifest['app_version']}")
-            if bc.database.enabled:
-                try:
-                    stats = ops.database_stats()
-                    dest = work / "database" / "eegabrechnung.dump"
-                    ops.dump_database(dest)
-                    add("database", dest, format="pg_dump custom", stats=stats)
-                    manifest["schema_version"] = stats.get("schema_version")
-                    run.info(f"Datenbank gesichert: {_fmt(dest.stat().st_size)} "
-                             f"(Schema {stats.get('schema_version', '?')}, {stats.get('eegs', '?')} EEGs, "
-                             f"{stats.get('energy_readings', '?')} Messwerte)")
-                except Exception as ex:
-                    run.error(f"Datenbank-Backup fehlgeschlagen: {ex}")
-            if bc.files.enabled:
-                try:
-                    vols = ops.volumes()
-                    if not vols:
-                        run.warn("keine Docker-Volumes gefunden")
-                    for v in vols:
-                        dest = work / "files" / f"{ops.archive_name(v)}.tar.gz"
-                        try:
-                            ops.archive_volume(v, dest)
-                            add("volume", dest, volume=v)
-                            run.info(f"Volume {v}: {_fmt(dest.stat().st_size)}")
-                        except Exception as ex:
-                            run.error(f"Volume {v} fehlgeschlagen: {ex}")
-                except Exception as ex:
-                    run.error(f"Volume-Backup fehlgeschlagen: {ex}")
-            if bc.app_config.enabled:
-                try:
-                    dest = work / "config" / "app-config.tar.gz"
-                    ops.archive_config(dest)
-                    add("app_config", dest, dir=ops.compose_dir)
-                    run.info(f"Konfiguration (.env, Compose, Caddy) gesichert: {_fmt(dest.stat().st_size)}")
-                except Exception as ex:
-                    run.error(f"Konfigurationsbackup fehlgeschlagen: {ex}")
-        except Exception as ex:
-            run.error(f"Host-Zugriff fehlgeschlagen: {ex}")
+    for key in sources:
+        _backup_source(cfg, key, work / key, add, manifest, run)
 
     # 3) abschließen
     manifest["finished_at"] = datetime.now(timezone.utc).isoformat()
@@ -204,6 +130,8 @@ def list_local() -> list[dict]:
             m = read_manifest(d)
             out.append({"name": d.name, "status": m.get("status", "?"),
                         "items": m.get("items", []), "app_version": m.get("app_version"),
+                        "sources": m.get("sources") or ({m["source"]: m.get("source_label") or m["source"]}
+                                                       if m.get("source") else {}),
                         "schema_version": m.get("schema_version"),
                         "bytes": sum(i.get("bytes", 0) for i in m.get("items", []))})
     return out
@@ -230,9 +158,113 @@ def prune_local(ret) -> list[str]:
 
 def find_export(backup_name: str, eeg_id: str) -> Path | None:
     d = BACKUP_DIR / backup_name
-    for p in (d / "eeg").glob(f"*__{eeg_id}.json.gz"):
+    for p in list((d / "eeg").glob(f"*__{eeg_id}.json.gz")) + list(d.glob(f"*/eeg/*__{eeg_id}.json.gz")):
         return p
     return None
 
 
 __all__ = ["run_backup", "list_local", "prune_local", "find_export", "BACKUP_DIR", "ALL_SECTIONS"]
+
+
+def _backup_source(cfg: AppConfig, key: str, base: Path, add, manifest: dict, run: Run):
+    """Sichert eine Produktiv-Instanz nach base/ (eeg/, database/, files/, config/, extra/)."""
+    bc = cfg.backup
+    inst = cfg.instances[key]
+    lab = cfg.label(key)
+    pre = f"[{lab}] " if len(cfg.backup_sources) > 1 else ""
+    info: dict = {"label": lab}
+    manifest["instances"][key] = info
+    fs_warn = same_filesystem_warning(inst)
+    if fs_warn:
+        run.warn(pre + fs_warn)
+
+    # 1) EEG-Exporte über die API
+    if bc.eeg_export.enabled:
+        try:
+            with api_endpoint(inst) as url, EegApi(url, inst.api) as api:
+                eegs = [e for e in api.list_eegs() if bc.eegs.matches(str(e["id"]), e.get("name", ""))]
+                run.info(f"{pre}{len(eegs)} Gemeinschaft(en) werden exportiert")
+                for e in eegs:
+                    dest = base / "eeg" / f"{slug(e['name'])}__{e['id']}.json.gz"
+                    try:
+                        t = time.time()
+                        res = api.export(str(e["id"]), dest)
+                        c = res["counts"]
+                        add("eeg_export", dest, key, eeg_id=str(e["id"]), eeg_name=e["name"],
+                            gemeinschaft_id=e.get("gemeinschaft_id"),
+                            counts={k: v for k, v in c.items() if k != "_meta"})
+                        run.info(
+                            f"{pre}EEG '{e['name']}': {c['members']} Mitglieder, {c['meter_points']} Zählpunkte, "
+                            f"{c['invoices']} Rechnungen, {c['readings']} Messwerte – "
+                            f"{_fmt(res['bytes'])} ({_fmt(res['gz_bytes'])} komprimiert) in {time.time()-t:.0f}s")
+                    except Exception as ex:
+                        run.error(f"{pre}Export EEG '{e.get('name')}' fehlgeschlagen: {ex}")
+        except Exception as ex:
+            run.error(f"{pre}EEG-Export nicht möglich: {ex}")
+
+    # 2) Host-Sicherungen (DB, Volumes, Konfiguration, weitere Container)
+    need_host = bc.database.enabled or bc.files.enabled or bc.app_config.enabled or inst.compose.extra_containers
+    if need_host and inst.host_access == "none":
+        run.warn(f"{pre}Datenbank-/Datei-/Konfigurationsbackup übersprungen: kein Host-Zugriff eingestellt")
+        return
+    if not need_host:
+        return
+    try:
+        ops = HostOps(inst)
+        disc = ops.discover()
+        info["app_version"] = ops.app_version()
+        info["compose"] = disc
+        manifest.setdefault("app_version", info["app_version"])
+        run.info(f"{pre}eegabrechnung gefunden: {disc['dir']} (Projekt {disc['project']}, "
+                 f"Datenbank {disc['postgres']}), Version {info['app_version']}")
+    except Exception as ex:
+        run.error(f"{pre}Host-Zugriff fehlgeschlagen: {ex}")
+        return
+    if bc.database.enabled:
+        try:
+            stats = ops.database_stats()
+            dest = base / "database" / "eegabrechnung.dump"
+            ops.dump_database(dest)
+            add("database", dest, key, format="pg_dump custom", stats=stats)
+            info["schema_version"] = stats.get("schema_version")
+            manifest.setdefault("schema_version", stats.get("schema_version"))
+            run.info(f"{pre}Datenbank gesichert: {_fmt(dest.stat().st_size)} "
+                     f"(Schema {stats.get('schema_version', '?')}, {stats.get('eegs', '?')} EEGs, "
+                     f"{stats.get('energy_readings', '?')} Messwerte)")
+        except Exception as ex:
+            run.error(f"{pre}Datenbank-Backup fehlgeschlagen: {ex}")
+    if bc.files.enabled:
+        try:
+            vols = ops.volumes()
+            if not vols:
+                run.warn(f"{pre}keine Daten-Volumes oder -Verzeichnisse gefunden")
+            for v in vols:
+                dest = base / "files" / f"{ops.archive_name(v)}.tar.gz"
+                try:
+                    ops.archive_volume(v, dest)
+                    add("volume", dest, key, volume=v)
+                    run.info(f"{pre}{'Verzeichnis' if v.startswith('/') else 'Volume'} {v}: {_fmt(dest.stat().st_size)}")
+                except Exception as ex:
+                    run.error(f"{pre}{v} fehlgeschlagen: {ex}")
+        except Exception as ex:
+            run.error(f"{pre}Volume-Backup fehlgeschlagen: {ex}")
+    if bc.app_config.enabled:
+        try:
+            dest = base / "config" / "app-config.tar.gz"
+            ops.archive_config(dest)
+            add("app_config", dest, key, dir=ops.compose_dir)
+            run.info(f"{pre}Konfiguration (.env, Compose, Caddy) gesichert: {_fmt(dest.stat().st_size)}")
+        except Exception as ex:
+            run.error(f"{pre}Konfigurationsbackup fehlgeschlagen: {ex}")
+    # weitere Container
+    for cname in inst.compose.extra_containers:
+        try:
+            files = ops.backup_container(cname, base / "extra" / slug(cname))
+            for f in files:
+                add("extra_" + f["kind"], f["path"], key, container=cname, **{k: v for k, v in f.items() if k not in ("kind", "path")})
+            size = sum(f["path"].stat().st_size for f in files)
+            run.info(f"{pre}Container {cname}: {len(files)} Datei(en), {_fmt(size)}")
+            for w in ops.last_warnings:
+                run.warn(f"{pre}Container {cname}: {w}")
+        except Exception as ex:
+            run.error(f"{pre}Container {cname} fehlgeschlagen: {ex}")

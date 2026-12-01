@@ -19,23 +19,23 @@ VERIFY_SECTIONS = ["members", "meter_points", "tariff_schedules", "billing_runs"
 
 
 def _resolve_target(cfg: AppConfig, run: Run, src_eeg: dict, tgt_api: EegApi,
-                    tgt_list: list[dict]) -> Optional[str]:
+                    tgt_list: list[dict], job) -> Optional[str]:
     rc = cfg.replication
     sid = str(src_eeg["id"])
     for m in rc.mappings:
         if m.source_id == sid:
             return m.target_id
-    known = get_mapping(rc.source, rc.target, sid)
+    known = get_mapping(job.source, job.target, sid)
     if known:
         if any(str(e["id"]) == known for e in tgt_list):
             return known
         run.warn(f"EEG '{src_eeg['name']}': zugeordnete Standby-EEG {known} existiert nicht mehr")
-        delete_mapping(rc.source, rc.target, sid)
+        delete_mapping(job.source, job.target, sid)
     if rc.match_by_name:
         same = [e for e in tgt_list if e.get("name") == src_eeg.get("name")]
         if len(same) == 1:
             tid = str(same[0]["id"])
-            set_mapping(rc.source, rc.target, sid, tid, src_eeg["name"])
+            set_mapping(job.source, job.target, sid, tid, src_eeg["name"])
             run.info(f"EEG '{src_eeg['name']}': vorhandene Standby-EEG {tid} (gleicher Name) zugeordnet")
             return tid
         if len(same) > 1:
@@ -44,16 +44,15 @@ def _resolve_target(cfg: AppConfig, run: Run, src_eeg: dict, tgt_api: EegApi,
     if rc.auto_create:
         created = tgt_api.create_eeg(src_eeg)
         tid = str(created["id"])
-        set_mapping(rc.source, rc.target, sid, tid, src_eeg["name"])
+        set_mapping(job.source, job.target, sid, tid, src_eeg["name"])
         run.info(f"EEG '{src_eeg['name']}': in Standby neu angelegt ({tid})")
         return tid
     run.error(f"EEG '{src_eeg['name']}': keine Standby-EEG zugeordnet und auto_create ist aus")
     return None
 
 
-def _check_versions(cfg: AppConfig, run: Run):
-    rc = cfg.replication
-    s, t = cfg.instances[rc.source], cfg.instances[rc.target]
+def _check_versions(cfg: AppConfig, run: Run, job):
+    s, t = cfg.instances[job.source], cfg.instances[job.target]
     if s.host_access == "none" or t.host_access == "none":
         return
     try:
@@ -117,11 +116,26 @@ def replicate_one(cfg: AppConfig, run: Run, src_api: EegApi, tgt_api: EegApi,
 def run_replication(cfg: AppConfig, trigger: str = "manual") -> Run:
     rc = cfg.replication
     run = Run("replication", trigger)
-    src_i: InstanceConfig = cfg.instances[rc.source]
-    tgt_i: InstanceConfig = cfg.instances[rc.target]
-    run.info(f"Replikation '{rc.source}' → '{rc.target}' gestartet (Bereiche: {', '.join(rc.sections)})")
-    _check_versions(cfg, run)
     results: dict[str, str] = {}
+    if not rc.jobs:
+        run.warn("keine Standby-Zuordnung eingerichtet")
+    for job in rc.jobs:
+        _replicate_job(cfg, run, job, results)
+    run.summary = {"eegs": results, "ok": sum(v == "ok" for v in results.values()),
+                   "failed": sum(v != "ok" for v in results.values()),
+                   "jobs": [f"{j.source}→{j.target}" for j in rc.jobs]}
+    st = run.finish()
+    run.info(f"Replikation beendet: {st}")
+    return run
+
+
+def _replicate_job(cfg: AppConfig, run: Run, job, results: dict):
+    rc = cfg.replication
+    src_i: InstanceConfig = cfg.instances[job.source]
+    tgt_i: InstanceConfig = cfg.instances[job.target]
+    many = len(rc.jobs) > 1
+    run.info(f"Replikation {cfg.label(job.source)} → {cfg.label(job.target)} gestartet (Bereiche: {', '.join(rc.sections)})")
+    _check_versions(cfg, run, job)
     try:
         with api_endpoint(src_i) as su, api_endpoint(tgt_i) as tu, \
                 EegApi(su, src_i.api) as src, EegApi(tu, tgt_i.api) as tgt:
@@ -130,10 +144,11 @@ def run_replication(cfg: AppConfig, trigger: str = "manual") -> Run:
             run.info(f"{len(src_list)} EEG(s) in der Quelle, {len(tgt_list)} in der Standby")
             for e in src_list:
                 sid = str(e["id"])
+                key = f"{cfg.label(job.source)}: {e['name']}" if many else e["name"]
                 try:
-                    tid = _resolve_target(cfg, run, e, tgt, tgt_list)
+                    tid = _resolve_target(cfg, run, e, tgt, tgt_list, job)
                     if not tid:
-                        results[e["name"]] = "failed"
+                        results[key] = "failed"
                         continue
                     if tid == sid and su == tu:
                         raise ApiError("Ziel ist identisch mit der Quelle")
@@ -142,19 +157,14 @@ def run_replication(cfg: AppConfig, trigger: str = "manual") -> Run:
                     msg = (f"{c['members']} Mitglieder, {c['meter_points']} Zählpunkte, {c['invoices']} Rechnungen, "
                            f"{c['readings']} Messwerte" + ("" if "readings" in r["sections"] else " (ohne Messwerte)"))
                     run.info(f"EEG '{e['name']}' → {tid}: übertragen und geprüft in {r['seconds']}s – {msg}")
-                    record_replication(rc.source, rc.target, sid, "ok", msg)
-                    results[e["name"]] = "ok"
+                    record_replication(job.source, job.target, sid, "ok", msg)
+                    results[key] = "ok"
                 except Exception as ex:
                     run.error(f"EEG '{e['name']}': {ex}")
-                    record_replication(rc.source, rc.target, sid, "failed", str(ex)[:500])
-                    results[e["name"]] = "failed"
+                    record_replication(job.source, job.target, sid, "failed", str(ex)[:500])
+                    results[key] = "failed"
     except Exception as ex:
-        run.error(f"Replikation nicht möglich: {ex}")
-    run.summary = {"eegs": results, "ok": sum(v == "ok" for v in results.values()),
-                   "failed": sum(v != "ok" for v in results.values())}
-    st = run.finish()
-    run.info(f"Replikation beendet: {st}")
-    return run
+        run.error(f"Replikation {cfg.label(job.source)} → {cfg.label(job.target)} nicht möglich: {ex}")
 
 
 def run_restore(cfg: AppConfig, backup_name: str, eeg_id: str, instance: str,

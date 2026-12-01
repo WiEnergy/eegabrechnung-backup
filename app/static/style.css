@@ -131,3 +131,23 @@ nav a.on { color:var(--acc); font-weight:600; border-bottom:2px solid var(--acc)
 .bad { color:var(--red); } .warnc { color:var(--amber); }
 .diagram-card { margin:1rem 0 1.5rem; }
 @media (max-width: 1000px) { .tiles.three, .tiles.two { grid-template-columns:1fr; } }
+/* ---- Mitglieder ---- */
+.filters { display:flex; gap:1rem; flex-wrap:wrap; margin:.5rem 0; }
+.filters select { font:inherit; padding:.3rem; }
+.catchips { margin:.6rem 0 1rem; }
+.catchips .chip { text-decoration:none; color:var(--fg); padding:.15rem .7rem; font-size:.82rem; }
+.chip-warnchip { background:#fff1dc; border-color:#f1d2a4; }
+.chip-on { outline:2px solid var(--acc); }
+table.members td.ico { width:1.6rem; text-align:center; font-weight:700; }
+.ck-warn td.ico { color:var(--amber); } .ck-info td.ico { color:#1f5fbf; }
+/* ---- Instanzen / Container ---- */
+.inst { border-left:4px solid var(--acc); }
+.inst-standby { border-left-color:#8a948e; }
+.inst h3 { margin:0; font-size:1.02rem; }
+.keychip { font-family:ui-monospace,monospace; background:#eef1ef; border-radius:6px; padding:.4rem .6rem; }
+.extra { border-top:1px dashed var(--line); padding-top:.7rem; }
+.clist { display:flex; flex-direction:column; gap:.3rem; margin:.4rem 0; }
+.citem { display:flex; gap:.6rem; align-items:flex-start; border:1px solid var(--line); border-radius:6px; padding:.4rem .6rem; background:#fff; cursor:pointer; }
+.citem small { display:block; color:var(--muted); font-size:.78rem; }
+.citem input { margin-top:.25rem; }
+ul.jobs { margin:.3rem 0; padding-left:1.2rem; }

@@ -4,6 +4,7 @@ Konfigurationsdateien (.env, Compose-Dateien, Caddyfile)."""
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 from pathlib import Path
 
@@ -31,6 +32,8 @@ class HostOps:
         self.x = Executor(inst)
         self.docker = self.c.docker
         self._disc: dict | None = None
+        self._done_projects: set[str] = set()
+        self.last_warnings: list[str] = []
 
     # -------------------------------------------------------------- Erkennung
     def discover(self) -> dict:
@@ -167,6 +170,111 @@ class HostOps:
             raise
 
 
+    # -------------------------------------------------------------- weitere Container
+    def list_containers(self) -> list[dict]:
+        """Alle anderen Container auf dem Rechner (nicht eegabrechnung, nicht diese Appliance)."""
+        try:
+            own = self.project
+        except Exception:
+            own = None
+        fmt = ('{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|{{.Label "%s"}}|{{.Label "%s"}}'
+               % (LABEL_PROJECT, LABEL_SERVICE))
+        out = self.x.run(f"{self.docker} ps -a --format {q(fmt)}")
+        mounts = {}
+        mfmt = '{{.Name}}|{{len .Mounts}}'
+        for line in self.x.run(f"{self.docker} inspect --format {q(mfmt)} $({self.docker} ps -aq)",
+                               check=False).splitlines():
+            n, _, cnt = line.strip().lstrip("/").partition("|")
+            if cnt.isdigit():
+                mounts[n] = int(cnt)
+        res = []
+        for line in out.splitlines():
+            p = line.strip().split("|")
+            if len(p) != 6:
+                continue
+            name, image, st, status, project, service = p
+            if own and project == own:
+                continue
+            if "eegabrechnung-backup" in image or service == "eegabrechnung-backup":
+                continue
+            res.append({"name": name, "image": image, "state": st, "status": status,
+                        "project": project, "service": service, "mounts": mounts.get(name, 0),
+                        "database": _db_kind(image)})
+        return sorted(res, key=lambda r: (r["project"] or "~", r["name"]))
+
+    def backup_container(self, name: str, dest: Path) -> list[dict]:
+        """Sichert einen weiteren Container: docker inspect, Daten-Volumes/-Verzeichnisse,
+        Datenbank-Dump (Postgres/MySQL/MariaDB) und die Compose-Konfiguration seines Projekts."""
+        self.last_warnings = []
+        files: list[dict] = []
+        raw = self.x.run(f"{self.docker} inspect {q(name)}")
+        info = json.loads(raw)[0]
+        dest.mkdir(parents=True, exist_ok=True)
+        insp = dest / "inspect.json"
+        insp.write_text(json.dumps(info, indent=2))
+        files.append({"kind": "inspect", "path": insp})
+        image = (info.get("Config") or {}).get("Image", "")
+        labels = (info.get("Config") or {}).get("Labels") or {}
+        running = (info.get("State") or {}).get("Running", False)
+        db = _db_kind(image)
+        skip_dest = {"postgres": "/var/lib/postgresql", "mysql": "/var/lib/mysql"}.get(db)
+        if db and running:
+            try:
+                f = dest / ("database.sql.gz")
+                inner = {
+                    "postgres": 'pg_dumpall -U "${POSTGRES_USER:-postgres}"',
+                    "mysql": 'mysqldump --all-databases --single-transaction -uroot '
+                             '-p"${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"',
+                }[db]
+                self.x.run_to_file(f"{self.docker} exec {q(name)} sh -c {q(inner + ' | gzip')}", f)
+                files.append({"kind": "database", "path": f, "engine": db})
+            except Exception as ex:
+                self.last_warnings.append(f"Datenbank-Dump nicht möglich ({ex}) – Datenverzeichnis wird als Datei kopiert")
+                skip_dest = None
+        elif db and not running:
+            self.last_warnings.append("Datenbank-Container läuft nicht – Datenverzeichnis wird als Datei kopiert")
+            skip_dest = None
+        for m in info.get("Mounts") or []:
+            typ, dst = m.get("Type"), m.get("Destination", "")
+            src = m.get("Name") if typ == "volume" else m.get("Source")
+            if typ not in ("volume", "bind") or not src or "docker.sock" in src:
+                continue
+            if typ == "bind" and not m.get("RW", True):
+                continue
+            if skip_dest and dst.startswith(skip_dest):
+                continue
+            if any(fnmatch.fnmatch(src, p) for p in self.c.exclude_volumes):
+                continue
+            f = dest / f"{self.archive_name(src)}.tar.gz"
+            self.archive_volume(src, f)
+            files.append({"kind": "volume", "path": f, "volume": src, "mount": dst})
+        project, wdir = labels.get(LABEL_PROJECT), labels.get(LABEL_DIR)
+        if project and wdir and project not in self._done_projects:
+            self._done_projects.add(project)
+            cfgs = [c.strip() for c in (labels.get("com.docker.compose.project.config_files") or "").split(",") if c.strip()]
+            rel = [os.path.relpath(c, wdir) for c in cfgs if c.startswith(wdir.rstrip("/") + "/")]
+            pats = " ".join(q(x) for x in rel) + " .env *.env *.toml *.ini *.conf *.yml *.yaml *.json Caddyfile Dockerfile config secrets"
+            inner = f"cd /c && L=$(ls -d {pats} 2>/dev/null | sort -u); [ -n \"$L\" ] && tar czf - $L"
+            f = dest / "compose-config.tar.gz"
+            try:
+                self.x.run_to_file(f"{self.docker} run --rm --network none -v {q(wdir)}:/c:ro "
+                                   f"--entrypoint sh {q(self.c.helper_image)} -c {q(inner)}", f)
+                files.append({"kind": "config", "path": f, "dir": wdir, "project": project})
+            except Exception as ex:
+                self.last_warnings.append(f"Compose-Konfiguration aus {wdir} nicht gesichert: {ex}")
+        return files
+
+
+def _db_kind(image: str) -> str | None:
+    i = image.lower().split("@")[0]
+    base = i.rsplit("/", 1)[-1].split(":")[0]
+    if base in ("postgres", "postgis", "timescaledb") or base.startswith("postgres"):
+        return "postgres"
+    if base in ("mysql", "mariadb"):
+        return "mysql"
+    return None
+
+
 def same_filesystem_warning(inst: InstanceConfig) -> str | None:
     """Bei host_access=local: warnt, wenn die Sicherungen auf demselben Dateisystem
     liegen wie die eegabrechnung-Installation."""
@@ -193,6 +301,13 @@ def host_health(inst: InstanceConfig) -> dict:
         parts = line.strip().split("|")
         if len(parts) == 3:
             containers.append({"name": parts[0], "state": parts[1], "status": parts[2]})
+    extra = {}
+    if inst.compose.extra_containers:
+        out2 = ops.x.run(f"{d} ps -a --format '{{{{.Names}}}}|{{{{.State}}}}'", check=False)
+        for line in out2.splitlines():
+            n, _, stt = line.strip().partition("|")
+            if n in inst.compose.extra_containers:
+                extra[n] = stt.split("|")[0]
     root = ops.x.run(f"{d} info -f '{{{{.DockerRootDir}}}}'", check=False).strip() or "/var/lib/docker"
     disks = []
     for path in dict.fromkeys([ops.compose_dir, root]):
@@ -200,4 +315,4 @@ def host_health(inst: InstanceConfig) -> dict:
         if len(line) >= 6 and line[4].endswith("%"):
             disks.append({"path": path, "mount": line[5], "used_percent": int(line[4][:-1]),
                           "free_gb": round(int(line[3]) / 1048576, 1)})
-    return {"containers": containers, "disks": disks, "project": ops.project}
+    return {"containers": containers, "disks": disks, "project": ops.project, "extra": extra}

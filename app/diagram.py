@@ -85,15 +85,19 @@ def _col(nodes: list[Node], x: int, top: int, total: int, gap: int = 22):
 
 def build_svg(cfg: AppConfig, status: Optional[dict] = None) -> str:
     status = status or {}
-    p = cfg.instances[cfg.backup.source]
     left: list[Node] = []
     right: list[Node] = []
     edges: list[tuple] = []  # (from, to, label lines, status, dashed)
 
-    # ---- Quellen
-    prod_lines = [_host(p), p.compose.dir or "Verzeichnis: automatisch", f"Benutzer: {p.api.email or '–'}"]
-    prod = Node("prod", f"eegabrechnung · {p.label or 'Produktion'}", prod_lines, status.get("prod", "none"))
-    left.append(prod)
+    # ---- Quellen: alle Produktiv-Instanzen (gesichert und/oder geprüft)
+    prods = list(dict.fromkeys(cfg.backup_sources + (cfg.check_instances if cfg.checks.enabled else [])))
+    for key in prods:
+        p = cfg.instances[key]
+        lines = [_host(p), p.compose.dir or "Verzeichnis: automatisch", f"Benutzer: {p.api.email or '–'}"]
+        if p.compose.extra_containers:
+            lines.append("+ " + ", ".join(p.compose.extra_containers))
+        st = status.get(f"prod:{key}", status.get("prod", "none"))
+        left.append(Node(f"prod:{key}", f"eegabrechnung · {p.label or key}", lines, st))
     if cfg.websites.sites:
         for s in cfg.websites.sites:
             st = status.get(f"site:{s.name}", "none") if cfg.websites.enabled and s.enabled else "off"
@@ -102,12 +106,13 @@ def build_svg(cfg: AppConfig, status: Optional[dict] = None) -> str:
                               f"Benutzer: {s.user or '–'}"], st))
 
     # ---- Ziele
-    if cfg.replication.enabled or cfg.replication.target in cfg.instances:
-        t = cfg.instances.get(cfg.replication.target)
-        if t is not None and cfg.replication.enabled:
-            right.append(Node("standby", f"eegabrechnung · {t.label or 'Standby'}",
-                              [_host(t), t.compose.dir or "Verzeichnis: automatisch", f"Benutzer: {t.api.email or '–'}"],
-                              status.get("standby", "none")))
+    if cfg.replication.enabled:
+        for tk in dict.fromkeys(j.target for j in cfg.replication.jobs):
+            t = cfg.instances[tk]
+            src = ", ".join(cfg.label(j.source) for j in cfg.replication.jobs if j.target == tk)
+            right.append(Node(f"standby:{tk}", f"Standby · {t.label or tk}",
+                              [_host(t), f"Benutzer: {t.api.email or '–'}", f"Kopie von: {src}"],
+                              status.get(f"standby:{tk}", status.get("standby", "none"))))
     for t in cfg.backup.targets:
         st = status.get(f"target:{t.name}", "none") if t.enabled and cfg.backup.enabled else "off"
         right.append(Node(f"target:{t.name}", f"Speicherort · {t.name}", _target_lines(t), st))
@@ -143,17 +148,26 @@ def build_svg(cfg: AppConfig, status: Optional[dict] = None) -> str:
     appn = Node("app", "Backup-Appliance", app_lines, status.get("app", "none"), w=340)
 
     # ---- Kanten
-    prod_label = ["SSH · API-Export je EEG"]
-    if p.host_access != "none":
-        prod_label.append("pg_dump · Volumes · .env")
-    if cfg.checks.enabled:
-        prod_label.append("Prüfungen · Aufgaben")
-    edges.append((prod, appn, prod_label, prod.status, not b.enabled and not cfg.checks.enabled))
-    for nd in left[1:]:
+    for nd in left:
+        if not nd.key.startswith("prod:"):
+            continue
+        k = nd.key[5:]
+        p = cfg.instances[k]
+        lab = []
+        if k in cfg.backup_sources and b.enabled:
+            lab.append("SSH · API-Export je EEG")
+            if p.host_access != "none":
+                lab.append("pg_dump · Volumes · .env")
+        if cfg.checks.enabled and k in cfg.check_instances:
+            lab.append("Prüfungen · Aufgaben")
+        edges.append((nd, appn, lab or ["nicht eingebunden"], nd.status, not lab))
+    for nd in left:
+        if not nd.key.startswith("site:"):
+            continue
         s = next(x for x in cfg.websites.sites if f"site:{x.name}" == nd.key)
         edges.append((nd, appn, [f"{PROTO.get(s.protocol, s.protocol)} · Spiegel + Stände"], nd.status, nd.status == "off"))
     for nd in right:
-        if nd.key == "standby":
+        if nd.key.startswith("standby:"):
             lab = [f"Restore je EEG · {describe_cron(cfg.replication.schedule)}"]
         elif nd.key == "notify":
             lab = ["Meldungen"]
@@ -235,6 +249,11 @@ def status_from_runs(cfg: AppConfig, runs: dict) -> dict:
     b, r, w, c = runs.get("backup"), runs.get("replication"), runs.get("website"), runs.get("checks")
     if c:
         st["prod"] = norm.get(c["status"], "none")
+        for k in cfg.instances:
+            fs = [f for f in c["summary"].get("findings", []) if f.get("instance") == k]
+            if fs:
+                st[f"prod:{k}"] = ("failed" if any(f["status"] == "fail" for f in fs)
+                                   else "warning" if any(f["status"] == "warn" for f in fs) else "ok")
     elif b:
         st["prod"] = norm.get(b["status"], "none")
     if b:

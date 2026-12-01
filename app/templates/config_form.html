@@ -123,17 +123,30 @@ function schedule(label, p) {
 }
 
 // ------------------------------------------------------------ Abschnitte
-function instance(key, title, isStandby) {
+// ------------------------------------------------------------ Instanzen (Mandanten)
+const DISC = {};   // Ergebnis der Container-Suche je Instanz
+const inList = (p, v) => (get(p) || []).includes(v);
+function setInList(p, v, on) {
+  const l = (get(p) || []).filter(x => x !== v);
+  if (on) l.push(v);
+  set(p, l);
+}
+function jobOf(src) { return (S.replication.jobs || []).find(j => j.source === src); }
+function standbyKeys() { return Object.keys(S.instances).filter(k => S.instances[k].role === "standby"); }
+function prodKeys() { return Object.keys(S.instances).filter(k => (S.instances[k].role || "production") === "production"); }
+
+function instanceFields(key) {
   const base = ["instances", key];
-  if (!get(base)) set(base, { label: isStandby ? "Standby" : "Produktion", api: { url: "http://127.0.0.1:8101", email: "" },
-                              tunnel: true, host_access: "ssh", ssh: { host: "", port: 22, user: "eegbackup" },
-                              compose: {} });
-  if (!get([...base, "ssh"])) set([...base, "ssh"], { host: "host.docker.internal", port: 22, user: "eegbackup" });
-  const here = get([...base, "ssh", "host"]) === "host.docker.internal";
-  const hostAccess = get([...base, "host_access"]) !== "none";
+  const i = get(base);
+  if (!i.ssh) i.ssh = { host: "host.docker.internal", port: 22, user: "eegbackup" };
+  if (!i.compose) i.compose = {};
+  const isStandby = i.role === "standby";
+  const here = i.ssh.host === "host.docker.internal";
+  const hostAccess = i.host_access !== "none";
   return `<div class="grid">
-    ${text("Bezeichnung", [...base, "label"])}
-    <div class="f wide"><span>Wo läuft eegabrechnung${isStandby ? " (Standby)" : ""}?</span><div class="radios">
+    ${text("Bezeichnung / Mandant", [...base, "label"], { rr: true, ph: isStandby ? "z. B. Standby" : "z. B. EEG WiEnergy" })}
+    <div class="f"><span>Kurzname</span><div class="keychip">${esc(key)}</div><small>Passwort-Eintrag: ${envName(key, "api", "password")}</small></div>
+    <div class="f wide"><span>Wo läuft diese eegabrechnung?</span><div class="radios">
       <label class="radio ${here ? "on" : ""}"><input type="radio" name="where-${key}" data-where="${key}" value="here" ${here ? "checked" : ""}>
         <b>auf diesem Rechner</b><small>gleicher Server wie diese Appliance</small></label>
       <label class="radio ${!here ? "on" : ""}"><input type="radio" name="where-${key}" data-where="${key}" value="other" ${!here ? "checked" : ""}>
@@ -156,6 +169,95 @@ function instance(key, title, isStandby) {
                { rr: false, checked: (get([...base, "compose", "docker"]) || "docker").startsWith("sudo") })}
     </div></details>
   </div>`;
+}
+
+function extraBox(key) {
+  const i = S.instances[key];
+  const sel = (i.compose && i.compose.extra_containers) || [];
+  const d = DISC[key];
+  let list = "";
+  if (d && d.loading) list = `<p class="muted small">Suche läuft …</p>`;
+  else if (d && d.error) list = `<div class="alert small">${esc(d.error)}</div>`;
+  const shown = d && d.containers ? d.containers : sel.map(n => ({ name: n }));
+  if (d && d.eegabrechnung) list += `<p class="small">eegabrechnung gefunden: <b>${esc(d.eegabrechnung.dir)}</b>
+      (Projekt ${esc(d.eegabrechnung.project)}, Datenbank ${esc(d.eegabrechnung.postgres)}, Version ${esc(d.version || "?")})</p>`;
+  if (shown.length) list += `<div class="clist">` + shown.map(c => `<label class="citem">
+      <input type="checkbox" data-extra="${esc(key)}" value="${esc(c.name)}" ${sel.includes(c.name) ? "checked" : ""}>
+      <span><b>${esc(c.name)}</b>${c.database ? ` <span class="st st-warning">Datenbank</span>` : ""}
+        <small>${esc([c.image, c.project ? "Projekt " + c.project : "", c.status, c.mounts != null ? c.mounts + " Mounts" : ""].filter(Boolean).join(" · "))}</small></span>
+    </label>`).join("") + `</div>`;
+  else if (d && d.containers) list += `<p class="muted small">Keine weiteren Container gefunden.</p>`;
+  return `<div class="f wide extra"><span>Weitere Container auf diesem Rechner mitsichern</span>
+    <small>Gesichert werden ihre Volumes und beschreibbaren Verzeichnisse, die Compose-Konfiguration (.env, Compose-Dateien …),
+      die Container-Einstellungen und bei Postgres/MySQL/MariaDB ein Datenbank-Dump.</small>
+    ${list}
+    <div><button type="button" class="secondary" data-discover="${esc(key)}">Container auf diesem Rechner suchen</button></div></div>`;
+}
+
+function instanceCard(key) {
+  const i = S.instances[key];
+  const isStandby = i.role === "standby";
+  const job = jobOf(key);
+  const stb = standbyKeys();
+  let prodPart = "";
+  if (!isStandby) {
+    prodPart = `<div class="grid">
+      <div class="f wide checks">
+        ${`<label class="sw"><input type="checkbox" data-member="backup.sources" value="${esc(key)}" ${inList(["backup", "sources"], key) ? "checked" : ""}><i></i><span>sichern</span></label>`}
+        ${`<label class="sw"><input type="checkbox" data-member="checks.instances" value="${esc(key)}" ${inList(["checks", "instances"], key) ? "checked" : ""}><i></i><span>prüfen (Prüfungen &amp; Mitglieder)</span></label>`}
+      </div>
+      <label class="f"><span>Standby-Ziel</span><select data-job="${esc(key)}">
+        <option value="">keines</option>${stb.map(t => `<option value="${esc(t)}" ${job && job.target === t ? "selected" : ""}>${esc(S.instances[t].label || t)}</option>`).join("")}
+      </select><small>${stb.length ? "in diese Standby-Instanz wird regelmäßig übertragen" : "zuerst unten eine Standby-Instanz hinzufügen"}</small></label>
+      ${extraBox(key)}
+    </div>`;
+  }
+  return `<div class="item inst ${isStandby ? "inst-standby" : ""}">
+    <div class="item-head"><h3>${isStandby ? "Standby" : "Produktiv"} · ${esc(i.label || key)}</h3>
+      <div>${Object.keys(S.instances).length > 1 ? `<button type="button" class="link" data-delinst="${esc(key)}">entfernen</button>` : ""}</div></div>
+    ${radios("Rolle", ["instances", key, "role"], [["production", "Produktiv", "wird gesichert und geprüft"], ["standby", "Standby", "Ziel der Replikation"]], { def: "production" })}
+    ${instanceFields(key)}
+    ${prodPart}
+  </div>`;
+}
+
+function addInstance(role) {
+  let key = prompt("Kurzname der Instanz (nur Kleinbuchstaben, Ziffern, - und _), z. B. „wienergy“ oder „standby2“.\n"
+                   + "Er bestimmt den Passwort-Eintrag in der .env, z. B. WIENERGY_API_PASSWORD.");
+  if (!key) return;
+  key = slug(key).replace(/^[-_]+/, "");
+  if (!key) return;
+  if (S.instances[key]) { alert("Diesen Kurznamen gibt es schon."); return; }
+  S.instances[key] = { label: key, role, api: { url: "http://127.0.0.1:8101", email: "" }, tunnel: true, host_access: "ssh",
+                       ssh: { host: "", port: 22, user: "eegbackup" }, compose: {} };
+  if (role === "production") { setInList(["backup", "sources"], key, true); setInList(["checks", "instances"], key, true); }
+  render(); markDirty();
+}
+function setRole(key, role) {
+  if (role === "standby") {
+    setInList(["backup", "sources"], key, false); setInList(["checks", "instances"], key, false);
+    S.replication.jobs = (S.replication.jobs || []).filter(j => j.source !== key);
+  } else {
+    S.replication.jobs = (S.replication.jobs || []).filter(j => j.target !== key);
+    setInList(["backup", "sources"], key, true); setInList(["checks", "instances"], key, true);
+  }
+}
+function removeInstance(key) {
+  if (!confirm(`Instanz „${S.instances[key].label || key}“ entfernen?`)) return;
+  delete S.instances[key];
+  setInList(["backup", "sources"], key, false); setInList(["checks", "instances"], key, false);
+  S.replication.jobs = (S.replication.jobs || []).filter(j => j.source !== key && j.target !== key);
+  render(); markDirty();
+}
+async function discover(key) {
+  DISC[key] = { loading: true }; render();
+  const inst = clean(JSON.parse(JSON.stringify(S.instances[key])));
+  try {
+    const r = await (await fetch("/config/discover", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                         body: JSON.stringify({ instance: inst }) })).json();
+    DISC[key] = r.ok ? r : { error: r.error };
+  } catch (e) { DISC[key] = { error: String(e) }; }
+  render();
 }
 
 function targetCard(t, i) {
@@ -219,8 +321,10 @@ function retention(p) {
 function secretsBox() {
   const need = [];
   const add = (v, what, req = true) => need.push([v, what, req]);
-  add(envName("primary", "api", "password"), "eegabrechnung Produktion");
-  if (S.replication?.enabled) add(envName(S.replication.target || "standby", "api", "password"), "eegabrechnung Standby");
+  const used = new Set([...(S.backup?.sources || []), ...(S.checks?.instances || [])]);
+  if (S.replication?.enabled) (S.replication.jobs || []).forEach(j => { used.add(j.source); used.add(j.target); });
+  Object.keys(S.instances).filter(k => used.has(k)).forEach(k =>
+    add(envName(k, "api", "password"), `eegabrechnung ${S.instances[k].label || k}`));
   (S.backup?.targets || []).forEach(t => {
     if (t.type === "smb") add(envName("target", t.name, "password"), `Speicherort ${t.name}`);
     if (t.type === "sftp") add(envName("target", t.name, "password"), `Speicherort ${t.name}`, false);
@@ -263,7 +367,14 @@ function draw() {
   $("form").innerHTML = `
   ${secretsBox()}
 
-  <section class="card cfg"><h2>1 · eegabrechnung (Produktion)</h2>${instance("primary", "Produktion", false)}</section>
+  <section class="card cfg"><h2>1 · eegabrechnung-Instanzen</h2>
+    <p class="muted">Jede Energiegemeinschafts-Organisation (Mandant) mit eigener eegabrechnung ist eine <b>Produktiv-Instanz</b>
+      und wird gesichert und geprüft. <b>Standby-Instanzen</b> sind Reserve-Installationen, in die regelmäßig übertragen wird.</p>
+    ${prodKeys().map(instanceCard).join("")}
+    ${standbyKeys().map(instanceCard).join("")}
+    <button type="button" class="secondary" data-addinst="production">+ Produktiv-Instanz hinzufügen</button>
+    <button type="button" class="secondary" data-addinst="standby">+ Standby-Instanz hinzufügen</button>
+  </section>
 
   <section class="card cfg"><h2>2 · Backup</h2>
     ${toggle("Automatisches Backup", ["backup", "enabled"], { big: true })}
@@ -294,7 +405,11 @@ function draw() {
       ${radios("Wenn eine Gemeinschaft zu groß ist (über 250 MB)", ["replication", "oversize"],
           [["fail", "nicht übertragen", "und als Fehler melden"], ["without_readings", "ohne Messwerte übertragen", "Messwerte in der Standby bleiben alt"]], { def: "fail" })}
       ${lines("Nicht übertragen", ["replication", "eegs", "exclude"], { ph: "Name oder ID, eine pro Zeile" })}
-    </div><h3>Standby-Instanz</h3>${instance(r.target, "Standby", true)}` : ""}
+      <div class="f wide"><span>Zuordnung</span>
+        ${(r.jobs || []).length ? `<ul class="jobs">${r.jobs.map(j => `<li>${esc(S.instances[j.source]?.label || j.source)} → <b>${esc(S.instances[j.target]?.label || j.target)}</b></li>`).join("")}</ul>`
+          : `<p class="warn small">Noch keine – bei der Produktiv-Instanz oben ein Standby-Ziel wählen.</p>`}
+        <small>Das Standby-Ziel wird oben bei jeder Produktiv-Instanz gewählt.</small></div>
+    </div>` : ""}
   </section>
 
   <section class="card cfg"><h2>5 · Websites der Energiegemeinschaften</h2>
@@ -399,8 +514,24 @@ function onInput(ev, typing) {
     if (k === "mode") render();
     return;
   }
+  if (el.dataset.member) {
+    setInList(el.dataset.member.split("."), el.value, el.checked); markDirty(); return;
+  }
+  if (el.dataset.job !== undefined && el.tagName === "SELECT") {
+    const k = el.dataset.job;
+    S.replication.jobs = (S.replication.jobs || []).filter(j => j.source !== k);
+    if (el.value) S.replication.jobs.push({ source: k, target: el.value });
+    markDirty(); return render();
+  }
+  if (el.dataset.extra) {
+    const c = S.instances[el.dataset.extra].compose = S.instances[el.dataset.extra].compose || {};
+    c.extra_containers = (c.extra_containers || []).filter(x => x !== el.value);
+    if (el.checked) c.extra_containers.push(el.value);
+    markDirty(); return;
+  }
   if (!el.dataset.p) return;
   const p = JSON.parse(el.dataset.p), t = el.dataset.t;
+  if (t === "radio" && p[0] === "instances" && p[2] === "role" && p.length === 3) setRole(p[1], el.value);
   let v = el.value;
   if (t === "num") v = v === "" ? null : Number(v);
   if (t === "slug") { v = slug(v); if (!typing) el.value = v; }
@@ -431,6 +562,9 @@ document.addEventListener("click", (ev) => {
     const p = JSON.parse(el.dataset.del), list = get(p);
     if (confirm("Wirklich entfernen?")) { list.splice(+el.dataset.i, 1); render(); markDirty(); }
   }
+  if (el.dataset.addinst) addInstance(el.dataset.addinst);
+  if (el.dataset.delinst) removeInstance(el.dataset.delinst);
+  if (el.dataset.discover) discover(el.dataset.discover);
   if (el.dataset.add === "target") {
     const n = (S.backup.targets || []).length;
     (S.backup.targets = S.backup.targets || []).push({ name: n ? `ziel${n + 1}` : "nas", type: "smb", enabled: true,
@@ -503,6 +637,10 @@ async function resetLogo() {
 function copyText(t, btn) { navigator.clipboard.writeText(t).then(() => { btn.textContent = "Kopiert"; setTimeout(() => btn.textContent = "Kopieren", 1500); }); }
 
 emailToUi();
+S.backup = S.backup || {}; S.checks = S.checks || {}; S.replication = S.replication || {};
+if (!(S.backup.sources || []).length) S.backup.sources = prodKeys();
+if (!(S.checks.instances || []).length) S.checks.instances = prodKeys();
+S.replication.jobs = S.replication.jobs || [];
 render();
 </script>
 {% endblock %}

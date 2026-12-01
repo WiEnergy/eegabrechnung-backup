@@ -81,18 +81,26 @@ def chunks(a: date, b: date, days: int) -> list[tuple[date, date]]:
 
 
 class Findings:
+    """Ergebnisliste. instance/instance_label werden je geprüfter Instanz gesetzt."""
+
     def __init__(self, run: Run):
         self.run = run
         self.items: list[dict] = []
+        self.instance: Optional[str] = None
+        self.instance_label: Optional[str] = None
 
     def add(self, status: str, title: str, detail: str = "", eeg: Optional[dict] = None,
-            action: Optional[dict] = None):
+            action: Optional[dict] = None, link: Optional[str] = None):
         item = {"status": status, "title": title, "detail": detail,
-                "eeg": eeg.get("name") if eeg else None, "eeg_id": str(eeg["id"]) if eeg else None}
+                "eeg": eeg.get("name") if eeg else None, "eeg_id": str(eeg["id"]) if eeg else None,
+                "instance": self.instance, "instance_label": self.instance_label}
         if action:
-            item["action"] = action
+            item["action"] = dict(action, instance=self.instance)
+        if link:
+            item["link"] = link
         self.items.append(item)
-        msg = f"{'[' + item['eeg'] + '] ' if item['eeg'] else ''}{title}" + (f" – {detail}" if detail else "")
+        where = " · ".join(x for x in (self.instance_label, item["eeg"]) if x)
+        msg = (f"[{where}] " if where else "") + title + (f" – {detail}" if detail else "")
         {"fail": self.run.error, "warn": self.run.warn}.get(status, self.run.info)(msg)
 
 
@@ -285,23 +293,79 @@ def billing_draft(api: EegApi, eeg: dict, b: dict, f: Findings) -> bool:
     return False
 
 
+# ------------------------------------------------------------------ Mitglieder & Zählpunkte
+
+def check_members(api: EegApi, eeg: dict, f: Findings, ref: date) -> list[dict]:
+    from .members import classify
+    st, members = api.get(f"eegs/{eeg['id']}/members")
+    if st != 200 or not isinstance(members, list):
+        f.add("warn", "Mitglieder nicht prüfbar", f"Mitgliederliste nicht abrufbar ({st})", eeg)
+        return []
+    st, procs = api.get(f"eegs/{eeg['id']}/eda/processes")
+    rows = classify(members, procs if st == 200 and isinstance(procs, list) else [], ref)
+    for r in rows:
+        r.update(eeg=eeg["name"], eeg_id=str(eeg["id"]), instance=f.instance, instance_label=f.instance_label)
+    zp_total = sum(len(m.get("meter_points") or []) for m in members)
+    active_members = sum(1 for m in members if (m.get("status") or "").upper() == "ACTIVE")
+    probs = [r for r in rows if r["severity"] == "warn"]
+    if probs:
+        by: dict = {}
+        for r in probs:
+            by[r["category_label"]] = by.get(r["category_label"], 0) + 1
+        f.add("warn", "Mitglieder & Zählpunkte mit Handlungsbedarf",
+              ", ".join(f"{n}× {k}" for k, n in sorted(by.items(), key=lambda x: -x[1])), eeg,
+              link=f"/members?eeg={eeg['id']}")
+    others = [r for r in rows if r["severity"] != "warn"]
+    f.add("ok" if not probs else "info", "Mitglieder & Zählpunkte",
+          f"{active_members} aktive Mitglieder, {zp_total} Zählpunkte"
+          + (f", {len(others)} Hinweis(e) (inaktiv, abgemeldet, in Bearbeitung)" if others else ""), eeg,
+          link=f"/members?eeg={eeg['id']}")
+    return rows
+
+
 # ------------------------------------------------------------------ Lauf
 
 def run_checks(cfg: AppConfig, trigger: str = "manual", action: Optional[str] = None,
-               action_eeg: Optional[str] = None) -> Run:
+               action_eeg: Optional[str] = None, action_instance: Optional[str] = None) -> Run:
     """Prüfungen ausführen. Ohne action: Routineaufgaben laut Konfiguration.
-    Mit action (manuell aus der Oberfläche): nur diese Aufgabe, ggf. nur für eine EEG."""
-    c = cfg.checks
-    inst = cfg.instances[c.instance]
+    Mit action (manuell aus der Oberfläche): nur diese Aufgabe, ggf. nur für eine Instanz/EEG."""
     run = Run("checks", trigger)
     f = Findings(run)
+    keys = [action_instance] if action_instance else cfg.check_instances
+    run.info("Prüfung von " + ", ".join(cfg.label(k) for k in keys) + (f" mit Aufgabe '{action}'" if action else ""))
+    members: list[dict] = []
+    eeg_count = 0
+    for key in keys:
+        f.instance, f.instance_label = key, cfg.label(key)
+        rows, n = _check_instance(cfg, key, f, action, action_eeg, run)
+        members += rows
+        eeg_count += n
+        if not action_eeg:
+            _host_checks(cfg, key, f)
+    f.instance = f.instance_label = None
+    partial = bool(action_eeg or action_instance)
+    if not partial:
+        _appliance_checks(cfg, f)
+    run.summary["eegs"] = eeg_count
+    run.summary["partial"] = partial
+    run.summary["findings"] = f.items
+    run.summary["members"] = members
+    run.summary["counts"] = {s: sum(1 for i in f.items if i["status"] == s) for s in ("ok", "info", "warn", "fail")}
+    st = run.finish()
+    run.info(f"Prüfung beendet: {st}")
+    return run
+
+
+def _check_instance(cfg: AppConfig, key: str, f: Findings, action, action_eeg, run: Run):
+    c = cfg.checks
+    inst = cfg.instances[key]
     ref = today()
-    run.info(f"Prüfung von '{inst.label or c.instance}'" + (f" mit Aufgabe '{action}'" if action else ""))
     do_poll = action == "poll" or (action is None and c.auto_poll_eda)
     do_request = action == "request_missing" or (action is None and c.auto_request_missing)
     do_draft = action == "billing_draft" or (action is None and c.auto_billing_draft)
     budget = [c.request_max_per_run]
-
+    members: list[dict] = []
+    eegs: list = []
     try:
         with api_endpoint(inst) as url, EegApi(url, inst.api) as api:
             f.add("ok", "eegabrechnung erreichbar", f"Anmeldung als {inst.api.email}")
@@ -313,7 +377,7 @@ def run_checks(cfg: AppConfig, trigger: str = "manual", action: Optional[str] = 
             if do_poll and uses_eda and eegs:
                 try:
                     poll_eda(api, str(eegs[0]["id"]))
-                    run.info("EDA-Postfach abgerufen")
+                    run.info(f"[{cfg.label(key)}] EDA-Postfach abgerufen")
                 except Exception as ex:
                     f.add("warn", "EDA-Postfach konnte nicht abgerufen werden", str(ex))
 
@@ -334,30 +398,24 @@ def run_checks(cfg: AppConfig, trigger: str = "manual", action: Optional[str] = 
 
             for e in eegs:
                 ctx = check_eeg(c, api, e, f, ref)
+                if c.members_check and action in (None, "members"):
+                    try:
+                        members += check_members(api, e, f, ref)
+                    except Exception as ex:
+                        f.add("warn", "Mitglieder nicht prüfbar", str(ex), e)
                 if do_request and e.get("eda_marktpartner_id") and ctx.get("ranges"):
                     request_missing(c, api, e, ctx["ranges"], f, ref, budget)
                 b = ctx.get("billing")
                 if do_draft and b and not b["runs"] and not b["incomplete_zp"]:
                     if action == "billing_draft" or not e.get("auto_billing_enabled"):
                         billing_draft(api, e, b, f)
-            run.summary["eegs"] = len(eegs)
     except Exception as ex:
         f.add("fail", "eegabrechnung nicht erreichbar", str(ex))
-
-    if not action_eeg:
-        _host_checks(cfg, f)
-        _appliance_checks(cfg, f)
-
-    run.summary["partial"] = bool(action_eeg)
-    run.summary["findings"] = f.items
-    run.summary["counts"] = {s: sum(1 for i in f.items if i["status"] == s) for s in ("ok", "info", "warn", "fail")}
-    st = run.finish()
-    run.info(f"Prüfung beendet: {st}")
-    return run
+    return members, len(eegs)
 
 
-def _host_checks(cfg: AppConfig, f: Findings):
-    inst = cfg.instances[cfg.checks.instance]
+def _host_checks(cfg: AppConfig, key: str, f: Findings):
+    inst = cfg.instances[key]
     if inst.host_access == "none":
         return
     try:
@@ -370,6 +428,12 @@ def _host_checks(cfg: AppConfig, f: Findings):
             f.add("fail", "Container läuft nicht", ", ".join(f"{c['name']} ({c['status']})" for c in bad))
         else:
             f.add("ok", "Alle Container laufen", f"{len(h['containers'])} Container")
+        for name in inst.compose.extra_containers:
+            st = h.get("extra", {}).get(name)
+            if st is None:
+                f.add("warn", f"Zusatz-Container {name} nicht gefunden")
+            elif st != "running":
+                f.add("warn", f"Zusatz-Container {name} läuft nicht", st)
         seen = set()
         for d in h["disks"]:
             if d["mount"] in seen:
@@ -401,11 +465,12 @@ def _appliance_checks(cfg: AppConfig, f: Findings):
             f.add("warn", f"Letztes {label} zu alt", f"vor {age:.0f} h")
         else:
             f.add("ok", f"{label} in Ordnung", f"zuletzt vor {age:.0f} h ({r['status']})")
-    if cfg.replication.enabled and cfg.replication.target != c.instance:
-        t = cfg.instances[cfg.replication.target]
-        try:
-            with api_endpoint(t) as url, EegApi(url, t.api) as api:
-                n = len(api.list_eegs())
-            f.add("ok", "Standby erreichbar", f"{n} Energiegemeinschaft(en)")
-        except Exception as ex:
-            f.add("fail", "Standby nicht erreichbar", str(ex))
+    if cfg.replication.enabled:
+        for tk in dict.fromkeys(j.target for j in cfg.replication.jobs):
+            t = cfg.instances[tk]
+            try:
+                with api_endpoint(t) as url, EegApi(url, t.api) as api:
+                    n = len(api.list_eegs())
+                f.add("ok", f"Standby {cfg.label(tk)} erreichbar", f"{n} Energiegemeinschaft(en)")
+            except Exception as ex:
+                f.add("fail", f"Standby {cfg.label(tk)} nicht erreichbar", str(ex))

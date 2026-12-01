@@ -18,6 +18,7 @@
     <a class="tile-head" href="/backups"><h2>Backup</h2><span>Sicherungen ›</span></a>
     <div class="tile-status">{{ status(info.backup.last) }}</div>
     <dl>
+      <dt>Quellen</dt><dd>{{ info.backup.sources|join(", ") }}{% if info.backup.extra %} · {{ info.backup.extra }} weitere Container{% endif %}</dd>
       <dt>Zeitplan</dt><dd>{{ info.backup.schedule if cfg.backup.enabled else "ausgeschaltet" }}</dd>
       <dt>Nächster Lauf</dt><dd>{{ next_runs.get("backup")|localtime if next_runs.get("backup") else "–" }}</dd>
       <dt>Inhalt</dt><dd>{{ info.backup.contents|join(", ") or "–" }}</dd>
@@ -37,8 +38,7 @@
     <a class="tile-head" href="/replication"><h2>Replikation</h2><span>Standby ›</span></a>
     <div class="tile-status">{% if cfg.replication.enabled %}{{ status(info.repl.last) }}{% else %}<span class="st">ausgeschaltet</span>{% endif %}</div>
     <dl>
-      <dt>Von</dt><dd>{{ info.repl.source }}</dd>
-      <dt>Nach</dt><dd>{{ info.repl.target }}</dd>
+      <dt>Zuordnung</dt><dd>{% for j in info.repl.jobs %}<div>{{ j }}</div>{% else %}–{% endfor %}</dd>
       <dt>Zeitplan</dt><dd>{{ info.repl.schedule if cfg.replication.enabled else "–" }}</dd>
       <dt>Nächster Lauf</dt><dd>{{ next_runs.get("replication")|localtime if next_runs.get("replication") else "–" }}</dd>
       <dt>Gemeinschaften</dt><dd>{{ info.repl.mapped }} zugeordnet
@@ -79,6 +79,7 @@
     <dl>
       <dt>Zeitplan</dt><dd>{{ info.checks.schedule if cfg.checks.enabled else "–" }} · nächste: {{ next_runs.get("checks")|localtime if next_runs.get("checks") else "–" }}</dd>
       <dt>Automatisch</dt><dd>{{ info.checks.auto|join(", ") or "nichts – nur prüfen" }}</dd>
+      {% if info.checks.members is not none %}<dt>Mitglieder</dt><dd><a href="/members">{{ info.checks.members.warn }} mit Handlungsbedarf</a>{% if info.checks.members.info %} · {{ info.checks.members.info }} Hinweise{% endif %}</dd>{% endif %}
       <dt>Wichtigstes</dt><dd>{% for f in info.checks.top %}<div class="{{ 'bad' if f.status == 'fail' else 'warnc' }}">{{ f.eeg ~ ": " if f.eeg }}{{ f.title }}</div>{% else %}{{ "alles in Ordnung" if info.checks.last else "–" }}{% endfor %}</dd>
     </dl>
     <div class="tile-actions"><form method="post" action="/checks/run"><button {% if running %}disabled{% endif %}>Jetzt prüfen</button></form></div>

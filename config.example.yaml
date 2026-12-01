@@ -5,9 +5,11 @@
 timezone: Europe/Vienna
 
 instances:
-  # Produktivinstanz (z. B. der Debian-Rechner zuhause)
+  # Produktiv-Instanzen (je Mandant/Organisation eine) – werden gesichert und geprüft.
+  # Der Kurzname (hier "primary") bestimmt den Passwort-Eintrag PRIMARY_API_PASSWORD in der .env.
   primary:
-    label: Produktion
+    label: EEG WiEnergy
+    role: production
     api:
       # Adresse der API AUF dem Host (eegabrechnung bindet sie an 127.0.0.1:8101).
       # Mit tunnel: true baut die Appliance dorthin einen SSH-Tunnel auf.
@@ -23,10 +25,12 @@ instances:
       dir: ""                              # leer = automatisch (z. B. /srv/eegabrechnung/app)
       # project: app                       # nur bei mehreren Installationen auf einem Rechner
       # docker: sudo docker                # falls nötig
+      extra_containers: []                 # weitere Container mitsichern, z. B. [wienergy-prognose]
 
-  # Standby-Abrechnungsinstanz (anderer Rechner)
+  # Standby-Abrechnungsinstanz (anderer Rechner) – Ziel der Replikation
   standby:
     label: Standby
+    role: standby
     api:
       url: http://127.0.0.1:8101
       email: backup@eeg-wienergy.at
@@ -41,7 +45,7 @@ instances:
 backup:
   enabled: true
   schedule: "15 2 * * *"                   # täglich 02:15 (Cron, Zeitzone oben)
-  source: primary
+  sources: [primary]                       # zu sichernde Produktiv-Instanzen (leer = alle)
   eegs:
     include: []                            # leer = alle; sonst IDs oder Namen
     exclude: []
@@ -87,8 +91,8 @@ backup:
 replication:
   enabled: false                           # nach erfolgreichem Verbindungstest einschalten
   schedule: "0 */6 * * *"                  # alle 6 Stunden
-  source: primary
-  target: standby
+  jobs:                                    # je Produktiv-Instanz ein Standby-Ziel
+    - { source: primary, target: standby }
   eegs:
     include: []
     exclude: []

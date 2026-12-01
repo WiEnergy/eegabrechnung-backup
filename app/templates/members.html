@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="cfg-head">
+  <h1>Mitglieder &amp; Zählpunkte</h1>
+  <div style="display:flex; gap:.5rem">
+    <a class="btnlike" href="/members.csv?eeg={{ f_eeg }}&cat={{ f_cat }}">CSV herunterladen</a>
+    <form method="post" action="/checks/run"><button {% if running %}disabled{% endif %}>Jetzt prüfen</button></form>
+  </div>
+</div>
+<p class="muted">Mitglieder, die inaktiv sind, und Zählpunkte, die (noch) nicht aktiv sind – mit Grund.
+  {% if last %}Stand: Prüfung #<a href="/runs/{{ last.id }}">{{ last.id }}</a> vom {{ last.started_at|localtime }}.{% else %}Noch keine Prüfung gelaufen.{% endif %}</p>
+
+<form method="get" class="filters">
+  <label>Gemeinschaft <select name="eeg" onchange="this.form.submit()"><option value="">alle</option>
+    {% for inst, name, id in eegs %}<option value="{{ id }}" {% if f_eeg == id %}selected{% endif %}>{{ inst ~ " · " if inst }}{{ name }}</option>{% endfor %}</select></label>
+  <label>Wichtigkeit <select name="sev" onchange="this.form.submit()"><option value="">alle</option>
+    <option value="warn" {% if f_sev == "warn" %}selected{% endif %}>Handlungsbedarf</option>
+    <option value="info" {% if f_sev == "info" %}selected{% endif %}>Hinweis</option></select></label>
+  <input type="hidden" name="cat" value="{{ f_cat }}">
+</form>
+<div class="catchips">
+  <a href="?eeg={{ f_eeg }}&sev={{ f_sev }}" class="chip {{ 'chip-on' if not f_cat }}">alle ({{ counts.values()|sum }})</a>
+  {% for key, (label, sev) in categories.items() if counts.get(key) %}
+    <a href="?eeg={{ f_eeg }}&sev={{ f_sev }}&cat={{ key }}" class="chip chip-{{ 'warnchip' if sev == 'warn' else 'none' }} {{ 'chip-on' if f_cat == key }}">{{ label }} ({{ counts[key] }})</a>
+  {% endfor %}
+</div>
+
+<table class="members">
+<tr><th></th><th>Gemeinschaft</th><th>Mitglied</th><th>Zählpunkt</th><th>Kategorie</th><th>Grund</th><th>Seit</th></tr>
+{% for r in rows %}
+<tr class="ck-{{ r.severity }}">
+  <td class="ico">{{ "!" if r.severity == "warn" else "i" }}</td>
+  <td class="small">{{ r.instance_label ~ " · " if r.instance_label }}{{ r.eeg }}</td>
+  <td>{{ r.member }}<div class="muted small">{{ r.member_nr }}{{ " · " ~ r.member_status if r.member_status }}</div></td>
+  <td class="id">{{ r.zaehlpunkt or "–" }}</td>
+  <td><span class="st {{ 'st-warning' if r.severity == 'warn' else '' }}">{{ r.category_label }}</span></td>
+  <td class="small">{{ r.reason }}{% if r.link %}<div><a href="{{ r.link }}" target="_blank" rel="noopener">Freigabe im Netzbetreiber-Portal</a></div>{% endif %}</td>
+  <td class="small">{{ r.since }}</td>
+</tr>
+{% else %}
+<tr><td colspan="7" class="muted">{{ "Keine Auffälligkeiten." if last else "Noch keine Daten – „Jetzt prüfen“." }}</td></tr>
+{% endfor %}
+</table>
+{% endblock %}

@@ -216,8 +216,11 @@ def _overview_info(cfg) -> dict:
                     for t in b.targets],
     }
     repl = {"last": state.last_run("replication"), "schedule": describe_cron(r.schedule),
-            "source": _inst_text(cfg, r.source), "target": _inst_text(cfg, r.target),
-            "mapped": len([m for m in state.list_mappings() if m["source_instance"] == r.source])}
+            "jobs": [f"{cfg.label(j.source)} → {cfg.label(j.target)}" for j in r.jobs],
+            "mapped": len([m for m in state.list_mappings()
+                           if any(m["source_instance"] == j.source and m["target_instance"] == j.target for j in r.jobs)])}
+    backup["sources"] = [_inst_text(cfg, k) for k in cfg.backup_sources]
+    backup["extra"] = sum(len(cfg.instances[k].compose.extra_containers) for k in cfg.backup_sources)
     lw = state.last_run("website")
     wres = (lw or {}).get("summary", {}).get("sites") or {}
     sites, nsnap = [], 0
@@ -233,7 +236,10 @@ def _overview_info(cfg) -> dict:
     top = [f for f in (lc or {}).get("summary", {}).get("findings", []) if f["status"] in ("fail", "warn")]
     top.sort(key=lambda f: 0 if f["status"] == "fail" else 1)
     c = cfg.checks
+    mrows = (lc or {}).get("summary", {}).get("members") if lc else None
     checks = {"last": lc, "schedule": describe_cron(c.schedule), "top": top[:4],
+              "members": None if mrows is None else {"warn": sum(1 for r in mrows if r["severity"] == "warn"),
+                                                     "info": sum(1 for r in mrows if r["severity"] != "warn")},
               "auto": [n for n, on in (("EDA-Abruf", c.auto_poll_eda), ("fehlende Daten anfordern", c.auto_request_missing),
                                        ("Abrechnungsentwurf", c.auto_billing_draft)) if on]}
     test = None
@@ -242,7 +248,7 @@ def _overview_info(cfg) -> dict:
     except Exception:
         pass
     n = cfg.notifications
-    keys = [cfg.backup.source] + ([r.target] if r.enabled and r.target != cfg.backup.source else [])
+    keys = list(dict.fromkeys(cfg.backup_sources + ([j.target for j in r.jobs] if r.enabled else [])))
     conn = {"test": test, "failed": sum(1 for x in (test or {}).get("results", []) if x[1] is False),
             "instances": [_inst_text(cfg, k) for k in keys],
             "missing": sum(1 for x in cfg.secrets() if x["required"] and not x["set"]),
@@ -287,7 +293,7 @@ def replication_page(request: Request, _: str = Depends(auth), msg: str = ""):
     info = {}
     if cfg:
         r = cfg.replication
-        info = {"source": _inst_text(cfg, r.source), "target": _inst_text(cfg, r.target),
+        info = {"jobs": [(_inst_text(cfg, j.source), _inst_text(cfg, j.target)) for j in r.jobs],
                 "schedule": describe_cron(r.schedule)}
     return _render(request, "replication.html", cfg=cfg, info=info, msg=msg, mappings=state.list_mappings(),
                    history=state.list_runs(15, "replication"),
@@ -614,7 +620,8 @@ def checks_page(request: Request, _: str = Depends(auth), msg: str = ""):
     last_action = runs[0] if runs and runs[0]["summary"].get("partial") and (not last or runs[0]["id"] > last["id"]) else None
     groups: dict = {}
     for f in (last or {}).get("summary", {}).get("findings", []) if last else []:
-        groups.setdefault(f.get("eeg") or "", []).append(f)
+        title = " · ".join(x for x in (f.get("instance_label"), f.get("eeg")) if x) or "Appliance"
+        groups.setdefault(title, []).append(f)
     order = {"fail": 0, "warn": 1, "info": 2, "ok": 3}
     for k in groups:
         groups[k].sort(key=lambda x: order.get(x["status"], 9))
@@ -624,9 +631,71 @@ def checks_page(request: Request, _: str = Depends(auth), msg: str = ""):
 
 
 @app.post("/checks/run")
-def checks_run(action: str = Form(""), eeg_id: str = Form(""), _: str = Depends(auth)):
+def checks_run(action: str = Form(""), eeg_id: str = Form(""), instance: str = Form(""), _: str = Depends(auth)):
     if action and action not in ("poll", "request_missing", "billing_draft"):
         raise HTTPException(400)
-    ok = start("checks", action=action or None, action_eeg=eeg_id or None)
+    ok = start("checks", action=action or None, action_eeg=eeg_id or None, action_instance=instance or None)
     return RedirectResponse("/checks?msg=" + ("Gestartet – Ergebnis erscheint in wenigen Sekunden" if ok
                                               else "Es läuft bereits ein Job"), 303)
+
+
+# ------------------------------------------------------------------ Mitglieder & Zählpunkte
+
+def _member_rows():
+    runs = state.list_runs(30, "checks")
+    last = next((r for r in runs if not r["summary"].get("partial") and r["status"] != "running"), None)
+    return last, (last or {}).get("summary", {}).get("members", []) if last else []
+
+
+@app.get("/members", response_class=HTMLResponse)
+def members_page(request: Request, _: str = Depends(auth), eeg: str = "", cat: str = "", sev: str = "",
+                 instance: str = ""):
+    from .jobs.members import CATEGORIES
+    last, rows = _member_rows()
+    eegs = sorted({(r.get("instance_label") or "", r["eeg"], r["eeg_id"]) for r in rows})
+    sel = [r for r in rows if (not eeg or r["eeg_id"] == eeg) and (not cat or r["category"] == cat)
+           and (not sev or r["severity"] == sev) and (not instance or r.get("instance") == instance)]
+    counts: dict = {}
+    for r in rows if not eeg else [r for r in rows if r["eeg_id"] == eeg]:
+        counts[r["category"]] = counts.get(r["category"], 0) + 1
+    return _render(request, "members.html", last=last, rows=sel, total=len(rows), eegs=eegs, counts=counts,
+                   categories=CATEGORIES, f_eeg=eeg, f_cat=cat, f_sev=sev)
+
+
+@app.get("/members.csv")
+def members_csv(_: str = Depends(auth), eeg: str = "", cat: str = ""):
+    import csv
+    import io
+    from fastapi.responses import Response
+    _, rows = _member_rows()
+    rows = [r for r in rows if (not eeg or r["eeg_id"] == eeg) and (not cat or r["category"] == cat)]
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["Instanz", "Gemeinschaft", "Mitgliedsnr", "Mitglied", "Status", "Zählpunkt", "Kategorie", "Grund", "Seit", "Link"])
+    for r in rows:
+        w.writerow([r.get("instance_label"), r["eeg"], r["member_nr"], r["member"], r["member_status"], r["zaehlpunkt"],
+                    r["category_label"], r["reason"], r["since"], r["link"]])
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=mitglieder-zaehlpunkte.csv"})
+
+
+# ------------------------------------------------------------------ Container-Suche (Konfiguration)
+
+@app.post("/config/discover")
+async def config_discover(request: Request, _: str = Depends(auth)):
+    """Sucht auf dem Rechner einer (auch noch nicht gespeicherten) Instanz eegabrechnung
+    und listet die übrigen Container zur Auswahl."""
+    from .config import InstanceConfig
+    try:
+        body = await request.json()
+        inst = InstanceConfig.model_validate(body.get("instance") or {})
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": f"Angaben unvollständig: {e}"}, 400)
+    if inst.host_access == "none":
+        return JSONResponse({"ok": False, "error": "Host-Zugriff ist ausgeschaltet"}, 400)
+    try:
+        ops = HostOps(inst)
+        d = ops.discover()
+        return {"ok": True, "eegabrechnung": d, "version": ops.app_version(), "containers": ops.list_containers()}
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, 400)

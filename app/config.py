@@ -92,10 +92,14 @@ class ComposeConfig(_Base):
         "docker-compose.override.yml", "compose.override.yaml", "caddy/Caddyfile", "secrets",
     ])
     docker: str = "docker"  # z. B. "sudo docker", falls der SSH-Benutzer nicht in der docker-Gruppe ist
+    # weitere Container auf demselben Rechner, die mitgesichert werden (Volumes, Mounts, Konfiguration)
+    extra_containers: list[str] = Field(default_factory=list)
 
 
 class InstanceConfig(_Base):
-    label: str = ""
+    label: str = ""          # Bezeichnung / Mandant, z. B. "EEG WiEnergy"
+    # production = wird gesichert und geprüft; standby = Ziel der Replikation
+    role: Literal["production", "standby"] = "production"
     api: ApiConfig
     ssh: Optional[SshConfig] = None
     # API über SSH-Tunnel erreichen (api.url ist dann die Adresse AUF dem Host, z. B. 127.0.0.1:8101)
@@ -193,7 +197,8 @@ class BackupConfig(_Base):
     enabled: bool = True
     schedule: str = "15 2 * * *"
     _sched = field_validator("schedule")(classmethod(lambda cls, v: _check_cron(v)))
-    source: str = "primary"
+    # Produktiv-Instanzen, die gesichert werden (leer = alle mit Rolle "production")
+    sources: list[str] = Field(default_factory=list)
     eegs: EegSelection = Field(default_factory=EegSelection)
     eeg_export: Toggle = Field(default_factory=Toggle)
     database: Toggle = Field(default_factory=Toggle)
@@ -208,12 +213,17 @@ class EegMapping(_Base):
     target_id: str
 
 
+class ReplicationJob(_Base):
+    source: str
+    target: str
+
+
 class ReplicationConfig(_Base):
     enabled: bool = False
     schedule: str = "0 */6 * * *"
     _sched = field_validator("schedule")(classmethod(lambda cls, v: _check_cron(v)))
-    source: str = "primary"
-    target: str = "standby"
+    # je Produktiv-Instanz ein Standby-Ziel
+    jobs: list[ReplicationJob] = Field(default_factory=list)
     eegs: EegSelection = Field(default_factory=EegSelection)
     sections: list[str] = Field(default_factory=lambda: list(ALL_SECTIONS))
     # fehlende EEG in der Standby-Instanz automatisch anlegen
@@ -309,8 +319,10 @@ class ChecksConfig(_Base):
     enabled: bool = True
     schedule: str = "30 6 * * *"
     _sched = field_validator("schedule")(classmethod(lambda cls, v: _check_cron(v)))
-    instance: str = "primary"
+    # geprüfte Instanzen (leer = alle Produktiv-Instanzen)
+    instances: list[str] = Field(default_factory=list)
     eegs: EegSelection = Field(default_factory=EegSelection)
+    members_check: bool = True              # Mitglieder & Zählpunkte auswerten
     # Schwellen
     eda_worker_max_age_hours: int = 3
     readings_max_age_days: int = 3
@@ -344,25 +356,53 @@ class AppConfig(_Base):
     notifications: NotifyConfig = Field(default_factory=NotifyConfig)
     branding: BrandingConfig = Field(default_factory=BrandingConfig)
 
+    @field_validator("instances")
+    @classmethod
+    def _keys(cls, v: dict) -> dict:
+        if not v:
+            raise ValueError("mindestens eine eegabrechnung-Instanz")
+        for k in v:
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", k):
+                raise ValueError(f"Kurzname '{k}': nur Kleinbuchstaben, Ziffern, - und _")
+        return v
+
+    @property
+    def production(self) -> list[str]:
+        return [k for k, i in self.instances.items() if i.role == "production"]
+
+    @property
+    def backup_sources(self) -> list[str]:
+        return self.backup.sources or self.production
+
+    @property
+    def check_instances(self) -> list[str]:
+        return self.checks.instances or self.production
+
+    def label(self, key: str) -> str:
+        i = self.instances.get(key)
+        return (i.label or key) if i else key
+
     @model_validator(mode="after")
     def _check(self):
-        if self.backup.source not in self.instances:
-            raise ValueError(f"backup.source '{self.backup.source}' ist keine Instanz")
-        r = self.replication
-        if r.enabled:
-            for k in (r.source, r.target):
+        for k in self.backup.sources + self.checks.instances:
+            if k not in self.instances:
+                raise ValueError(f"Instanz '{k}' ist nicht angelegt")
+        seen = set()
+        for j in self.replication.jobs:
+            for k in (j.source, j.target):
                 if k not in self.instances:
-                    raise ValueError(f"replication: Instanz '{k}' fehlt")
-            if r.source == r.target:
-                raise ValueError("replication: Quelle und Ziel dürfen nicht gleich sein")
-            s, t = self.instances[r.source], self.instances[r.target]
+                    raise ValueError(f"Standby-Abrechnung: Instanz '{k}' ist nicht angelegt")
+            if j.source == j.target:
+                raise ValueError("Standby-Abrechnung: Quelle und Ziel dürfen nicht gleich sein")
+            if (j.source, j.target) in seen:
+                raise ValueError(f"Standby-Abrechnung {j.source} → {j.target} doppelt")
+            seen.add((j.source, j.target))
+            s, t = self.instances[j.source], self.instances[j.target]
             if (s.api.url == t.api.url and not s.tunnel and not t.tunnel) or (
                 s.tunnel and t.tunnel and s.ssh and t.ssh and s.ssh.host == t.ssh.host
                 and s.api.url == t.api.url
             ):
-                raise ValueError("replication: Quelle und Ziel zeigen auf dieselbe Instanz")
-        if self.checks.enabled and self.checks.instance not in self.instances:
-            raise ValueError(f"checks.instance '{self.checks.instance}' ist keine Instanz")
+                raise ValueError(f"Standby-Abrechnung: {j.source} und {j.target} zeigen auf dieselbe Instanz")
         names = [t.name for t in self.backup.targets]
         if len(names) != len(set(names)):
             raise ValueError("Zielnamen müssen eindeutig sein")
@@ -392,8 +432,11 @@ class AppConfig(_Base):
         def add(var, purpose, required=True):
             out.append({"var": var, "purpose": purpose, "set": bool(os.environ.get(var)),
                         "required": required})
+        used = set(self.backup_sources) | set(self.check_instances)
+        if self.replication.enabled:
+            used |= {j.target for j in self.replication.jobs} | {j.source for j in self.replication.jobs}
         for key, inst in self.instances.items():
-            if key == self.replication.target and not self.replication.enabled:
+            if key not in used:
                 continue
             add(env_name(key, "api", "password"), f"Passwort von {inst.api.email or 'API-Benutzer'} ({inst.label or key})")
         for t in self.backup.targets:
@@ -447,10 +490,35 @@ def strip_secrets(raw: dict) -> list[str]:
     return found
 
 
+def migrate(raw: dict) -> None:
+    """Ältere Konfigurationen (eine Quelle, ein Standby) auf mehrere Instanzen umstellen."""
+    b, r, c = raw.get("backup"), raw.get("replication"), raw.get("checks")
+    inst = raw.get("instances") or {}
+    if isinstance(b, dict) and "source" in b:
+        src = b.pop("source")
+        b.setdefault("sources", [src] if src else [])
+    if isinstance(r, dict) and "jobs" not in r and "source" not in r and "target" not in r \
+            and "primary" in inst and "standby" in inst:
+        r["jobs"] = [{"source": "primary", "target": "standby"}]  # früherer Standard
+    if isinstance(r, dict) and ("source" in r or "target" in r):
+        src, tgt = r.pop("source", "primary"), r.pop("target", "standby")
+        if "jobs" not in r and src in inst and tgt in inst:
+            r["jobs"] = [{"source": src, "target": tgt}]
+        if isinstance(inst.get(tgt), dict):
+            inst[tgt].setdefault("role", "standby")
+    if isinstance(c, dict) and "instance" in c:
+        k = c.pop("instance")
+        c.setdefault("instances", [k] if k else [])
+    # frühere Standby-Instanz ohne Rolle
+    if isinstance(inst.get("standby"), dict):
+        inst["standby"].setdefault("role", "standby")
+
+
 def config_from_dict(raw: dict) -> AppConfig:
     if not isinstance(raw, dict):
         raise ValueError("Konfiguration muss ein YAML-Objekt sein")
     strip_secrets(raw)
+    migrate(raw)
     for _i in (raw.get("instances") or {}).values():  # früherer Standard /srv/eegabrechnung -> automatisch erkennen
         _c = (_i or {}).get("compose")
         if isinstance(_c, dict) and _c.get("dir") in ("/srv/eegabrechnung", "/opt/eegabrechnung"):

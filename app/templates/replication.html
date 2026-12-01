@@ -9,7 +9,8 @@
 {% if not cfg or not cfg.replication.enabled %}
   <div class="note">Die Replikation ist ausgeschaltet. Einschalten unter <a href="/config">Konfiguration › Standby-Abrechnung</a>.</div>
 {% else %}
-  <p class="muted">{{ info.source }} → {{ info.target }} · {{ info.schedule }} · nächster Lauf {{ next_run|localtime if next_run else "–" }}</p>
+  <p class="muted">{{ info.schedule }} · nächster Lauf {{ next_run|localtime if next_run else "–" }}</p>
+  <ul class="jobs">{% for s, t in info.jobs %}<li>{{ s }} → <b>{{ t }}</b></li>{% else %}<li>keine Standby-Zuordnung – in der Konfiguration bei der Produktiv-Instanz ein Standby-Ziel wählen</li>{% endfor %}</ul>
 {% endif %}
 
 <h2>Zuordnung der Energiegemeinschaften</h2>

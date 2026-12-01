@@ -110,6 +110,18 @@ def make_app(email="backup@test", password="pw", restore_limit=256 << 20):
 
     # ---- Prüfungen / Routineaufgaben -------------------------------------
     app.state.worker = {"transport_mode": "MAIL", "last_poll_at": None, "last_error": ""}
+    app.state.member_list = None  # Antwort von GET /eegs/{id}/members (None = aus den Stammdaten erzeugen)
+
+    @app.get("/api/v1/eegs/{eid}/members")
+    def members(eid: str, authorization: str = Header("")):
+        check(authorization)
+        if app.state.member_list is not None:
+            return app.state.member_list
+        d = app.state.eegs[eid]
+        return [{"id": m["id"], "name": m.get("name1", ""), "mitglieds_nr": str(i + 1), "status": "ACTIVE",
+                 "meter_points": [{"meter_id": mp["zaehlpunkt"], "registriert_seit": "2026-01-01T00:00:00Z"}
+                                  for mp in d["meter_points"] if mp["member_id"] == m["id"]]}
+                for i, m in enumerate(d["members"])]
     app.state.ops = {}  # eid -> {"errors": [], "processes": [], "coverage": [], "missing": [], "runs": []}
 
     def ops(eid):

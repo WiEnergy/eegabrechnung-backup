@@ -63,7 +63,8 @@ def start(kind: str, trigger: str = "manual", **kw) -> bool:
         args = (trigger, *args)
         kwargs = {}
     elif kind == "checks":
-        kwargs = {"trigger": trigger, "action": kw.get("action"), "action_eeg": kw.get("action_eeg")}
+        kwargs = {"trigger": trigger, "action": kw.get("action"), "action_eeg": kw.get("action_eeg"),
+                  "action_instance": kw.get("action_instance")}
     else:
         kwargs = {"trigger": trigger}
     threading.Thread(target=_execute, args=(kind, fn, cfg, *args), kwargs=kwargs,

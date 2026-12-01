@@ -6,6 +6,9 @@ Eigenständige Docker-Appliance für [eegabrechnung](https://github.com/lutzerb/
 - **Ziele**: lokal plus beliebig viele externe Ziele – SFTP/SSH, SMB/NAS, S3-kompatibel, lokal gemountete Laufwerke –, optional clientseitig verschlüsselt, mit Aufbewahrung nach Tag/Woche/Monat/Jahr.
 - **Replikation**: jede EEG wird regelmäßig per Export → Restore in eine Standby-Abrechnungsinstanz übertragen und danach gegengeprüft.
 - **Websites**: Webspace der Energiegemeinschaften beim Provider per FTP, FTPS oder SFTP sichern; einzelne Dateien, Verzeichnisse oder die ganze Website aus jedem Stand zurückspielen.
+- **Mehrere Mandanten**: beliebig viele Produktiv-Instanzen (je Organisation eine eegabrechnung) sichern, prüfen und jeweils in eine Standby-Instanz übertragen.
+- **Mitglieder & Zählpunkte**: Übersicht aller inaktiven Mitglieder und nicht aktiven Zählpunkte mit Grund (Datenfreigabe ausständig oder abgelehnt, Ablehnung durch den Netzbetreiber, kein Smart Meter, nicht angemeldet, abgemeldet …).
+- **Weitere Container**: zusätzliche Container auf dem Rechner (z. B. eine Prognose-App) werden erkannt und lassen sich per Haken mitsichern – Volumes, Compose-Konfiguration und Datenbank-Dump.
 - **Prüfungen & Routineaufgaben**: regelmäßige Kontrolle der eegabrechnung-Instanz (EDA-Worker, EDA-Fehler, Aktualität und Vollständigkeit der Messdaten, Abrechnung der Vorperiode, Container, Speicherplatz) und Auslösen von Routineaufgaben (EDA-Postfach abrufen, fehlende Messdaten anfordern, Abrechnungsentwurf anlegen).
 - **Übersichtszeichnung**: wird automatisch aus der Konfiguration erzeugt und zeigt, wer mit wem spricht und wohin gesichert wird – eingefärbt nach dem letzten Ergebnis.
 - **Weboberfläche**: Status, Verlauf mit Protokoll, „Jetzt starten“, Verbindungstest, Download einzelner Sicherungen, Wiederherstellen einzelner EEGs, Konfiguration.
@@ -161,22 +164,22 @@ Das Backup selbst hat keine Grenze (der Export wird gestreamt).
 #    Verzeichnis wie in manifest.json unter "compose" → "dir" (bei WiEnergy /srv/eegabrechnung/app)
 mkdir -p /srv/eegabrechnung/app && cd /srv/eegabrechnung/app
 git clone https://github.com/lutzerb/eegabrechnung-public . && git checkout <app_version aus manifest.json>
-tar xzf /pfad/zur/sicherung/config/app-config.tar.gz
+tar xzf /pfad/zur/sicherung/<instanz>/config/app-config.tar.gz
 
 # 2. nur Postgres starten und Dump einspielen
 docker compose up -d eegabrechnung-postgres
 docker compose exec -T eegabrechnung-postgres sh -c \
   'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner' \
-  < /pfad/zur/sicherung/database/eegabrechnung.dump
+  < /pfad/zur/sicherung/<instanz>/database/eegabrechnung.dump
 
 # 3a. Docker-Volumes zurückspielen (Dateiname = Volume-Name)
-for f in /pfad/zur/sicherung/files/*.tar.gz; do
+for f in /pfad/zur/sicherung/<instanz>/files/*.tar.gz; do
   case "$(basename "$f")" in pfad_*) continue ;; esac
   v=$(basename "$f" .tar.gz); docker volume create "$v"
   docker run --rm -v "$v":/v -v "$(dirname "$f")":/b:ro alpine tar xzf "/b/$(basename "$f")" -C /v
 done
 # 3b. Verzeichnisse (Dateien pfad_srv_eegabrechnung_data… = /srv/eegabrechnung/data …)
-mkdir -p /srv/eegabrechnung/data && tar xzf /pfad/zur/sicherung/files/pfad_srv_eegabrechnung_data.tar.gz -C /srv/eegabrechnung/data
+mkdir -p /srv/eegabrechnung/data && tar xzf /pfad/zur/sicherung/<instanz>/files/pfad_srv_eegabrechnung_data.tar.gz -C /srv/eegabrechnung/data
 
 # 4. alles starten
 docker compose up -d --build
@@ -188,12 +191,14 @@ Verschlüsselte Speicherorte mit rclone als `crypt`-Remote und dem `BACKUP_ENCRY
 
 ```
 /data/backups/2026-12-01T011500Z/
-  manifest.json                 Inhalt, Größen, SHA-256, Anzahlen, App-/Schema-Version
-  eeg/<Name>__<EEG-ID>.json.gz  Export der App je EEG
-  database/eegabrechnung.dump   pg_dump (custom format)
-  files/<volume>.tar.gz         Docker-Volumes (ohne Postgres-Daten)
-  files/pfad_<pfad>.tar.gz      Verzeichnis-Mounts, z. B. pfad_srv_eegabrechnung_data
-  config/app-config.tar.gz      .env, Compose-Dateien, Caddyfile, secrets/
+  manifest.json                 Inhalt, Größen, SHA-256, Anzahlen, App-/Schema-Version je Instanz
+  <instanz>/                      je Produktiv-Instanz ein Ordner (z. B. primary/), darin:
+    eeg/<Name>__<EEG-ID>.json.gz  Export der App je EEG
+    database/eegabrechnung.dump   pg_dump (custom format)
+    files/<volume>.tar.gz         Docker-Volumes (ohne Postgres-Daten)
+    files/pfad_<pfad>.tar.gz      Verzeichnis-Mounts, z. B. pfad_srv_eegabrechnung_data
+    config/app-config.tar.gz      .env, Compose-Dateien, Caddyfile, secrets/
+    extra/<container>/            weitere Container: inspect.json, Volumes, compose-config.tar.gz, database.sql.gz
 ```
 
 Nur fehlerfreie Läufe werden auf externe Ziele hochgeladen und dort mit `rclone check` kontrolliert. Fehlerhafte Läufe bleiben lokal, zählen nicht für die Aufbewahrung und werden nach 7 Tagen gelöscht.
@@ -218,6 +223,46 @@ Schutz vor einem „leeren“ Stand: Findet die Sicherung weniger als die Hälft
 Tipp: vor einer Wiederherstellung „Jetzt sichern“ – dann lässt sich auch die Wiederherstellung rückgängig machen.
 
 Grenzen: Gesichert werden die **Dateien** im Webspace. Eine Datenbank der Website (z. B. MySQL bei WordPress) ist per FTP nicht erreichbar – dafür die Datensicherung des Providers nutzen oder einen regelmäßigen Datenbank-Export in den Webspace legen lassen, dann wird er mitgesichert. Inhalte eines Homepage-Baukastens, die nicht als Dateien im Webspace liegen, sind ebenfalls nicht erfasst. FTP ohne Verschlüsselung überträgt das Passwort im Klartext – wenn der Provider es anbietet, `ftps` oder `sftp` verwenden. Benötigt wird rclone ab 1.63 (im Image enthalten); bei älteren Versionen wird jeder Stand vollständig neu geladen statt per Hardlink.
+
+## Mehrere Mandanten (Produktiv-Instanzen)
+
+Unter **Konfiguration › eegabrechnung-Instanzen** lassen sich beliebig viele Instanzen anlegen:
+
+- **Produktiv-Instanz** – eine eegabrechnung einer Organisation/eines Mandanten. Je Instanz einstellbar: *sichern*, *prüfen* und ein *Standby-Ziel*.
+- **Standby-Instanz** – Reserve-Installation, in die eine oder mehrere Produktiv-Instanzen übertragen werden.
+
+Jede Instanz hat einen Kurznamen (z. B. `wienergy`), der den Passwort-Eintrag in der `.env` bestimmt (`WIENERGY_API_PASSWORD`). Backups legen je Instanz einen eigenen Unterordner an, Prüfungen und Mitgliederliste zeigen die Instanz bei jedem Eintrag, und die Übersichtszeichnung stellt alle Instanzen mit ihren Verbindungen dar. Ältere Konfigurationen mit einer Quelle werden automatisch übernommen.
+
+## Weitere Container mitsichern
+
+Bei jeder Produktiv-Instanz sucht **„Container auf diesem Rechner suchen“** alle übrigen Container auf demselben Rechner (ohne eegabrechnung selbst und ohne diese Appliance) und zeigt sie mit Image, Compose-Projekt, Status und Anzahl der Mounts. Per Haken ausgewählte Container werden beim Backup mitgesichert:
+
+- ihre Docker-Volumes und beschreibbaren Verzeichnis-Mounts,
+- die Compose-Konfiguration ihres Projekts (Compose-Dateien, `.env`, `*.toml`, `*.yaml`, `config/` …),
+- die Container-Einstellungen (`docker inspect`),
+- bei Postgres-, MySQL- und MariaDB-Containern ein Datenbank-Dump statt einer Kopie des laufenden Datenverzeichnisses.
+
+Die Prüfungen melden außerdem, wenn ein ausgewählter Container nicht läuft.
+
+![Produktiv-Instanz mit Standby-Ziel und Auswahl weiterer Container](docs/screenshots/instanz-container.png)
+
+## Mitglieder & Zählpunkte
+
+Die Seite **Mitglieder** listet je Instanz und Gemeinschaft alle Mitglieder und Zählpunkte, die nicht (mehr) aktiv sind – mit Grund aus eegabrechnung und den Antwortcodes der Netzbetreiber:
+
+| Kategorie | Bedeutung |
+|---|---|
+| Datenfreigabe ausständig | Netzbetreiber hat die Anmeldung vorgemerkt, das Mitglied muss im Netzbetreiber-Portal zustimmen (Link, wenn bekannt) |
+| Datenfreigabe abgelehnt | Mitglied hat abgelehnt, nicht reagiert oder die Zustimmung entzogen |
+| vom Netzbetreiber abgelehnt | z. B. nicht teilnahmeberechtigt, bereits zugeordnet, nicht im Bereich der Gemeinschaft |
+| kein Smart Meter | Netzbetreiber muss erst einen fernauslesbaren Zähler einbauen |
+| nicht angemeldet | Zählpunkt ohne Anmeldung beim Netzbetreiber |
+| Anmeldung läuft / aktiv ab Stichtag | Antwort ausständig bzw. Teilnahme beginnt später |
+| abgemeldet, Mitglied inaktiv, ohne aktiven Zählpunkt | Austritte und Lücken in den Stammdaten |
+
+Filter nach Gemeinschaft, Kategorie und Wichtigkeit; Export als CSV. Die Auswertung läuft mit jeder Prüfung.
+
+![Mitglieder und Zählpunkte mit Grund](docs/screenshots/mitglieder.png)
 
 ## Prüfungen & Routineaufgaben
 

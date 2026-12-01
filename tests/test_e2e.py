@@ -58,7 +58,8 @@ def cfg_text(**over):
         "instances": {
             "primary": {"label": "Prod", "api": {"url": P_URL, "email": "backup@test"},
                         "host_access": "local",
-                        "compose": {"docker": str(ROOT / "tests/fakebin/docker")}},
+                        "compose": {"docker": str(ROOT / "tests/fakebin/docker"),
+                                            "dir": "/srv/veraltet"}},  # Docker-Angabe muss gewinnen
             "standby": {"api": {"url": S_URL, "email": "backup@test"}},
         },
         "backup": {"source": "primary",
@@ -115,8 +116,8 @@ def test_backup_full():
     assert "database" in kinds and "app_config" in kinds
     vols = [i["volume"] for i in m["items"] if i["kind"] == "volume"]
     assert sorted(vols) == ["/srv/eegabrechnung/data/documents", "app_eegabrechnung_invoice_data"], vols
-    assert m["compose"]["dir"] == str(COMPOSE) and m["compose"]["project"] == "app"
-    assert any(i["file"] == "files/pfad_srv_eegabrechnung_data_documents.tar.gz" for i in m["items"])
+    assert m["instances"]["primary"]["compose"]["dir"] == str(COMPOSE) and m["instances"]["primary"]["compose"]["project"] == "app"
+    assert any(i["file"] == "primary/files/pfad_srv_eegabrechnung_data_documents.tar.gz" for i in m["items"])
     cfgtar = next(i for i in m["items"] if i["kind"] == "app_config")
     import tarfile
     assert ".env" in tarfile.open(d / cfgtar["file"]).getnames()
