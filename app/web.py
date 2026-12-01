@@ -1,0 +1,366 @@
+"""Weboberfläche der Appliance."""
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from . import state
+from .api_client import EegApi
+from .config import ALL_SECTIONS, CONFIG_PATH, load_config, read_config_text, save_config_text
+from .hostops import HostOps, same_filesystem_warning
+from .jobs.backup import BACKUP_DIR, list_local
+from .jobs import website as W
+from .remote import api_endpoint, ensure_key, public_key
+from .runner import Scheduler, current_job, start
+from .targets import Target
+
+logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
+                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+HERE = Path(__file__).parent
+UI_USER = os.environ.get("UI_USER", "admin")
+UI_PASSWORD = os.environ.get("UI_PASSWORD", "")
+
+tpl = Jinja2Templates(directory=HERE / "templates")
+security = HTTPBasic()
+scheduler: Optional[Scheduler] = None
+
+
+def auth(creds: HTTPBasicCredentials = Depends(security)) -> str:
+    if not UI_PASSWORD:
+        raise HTTPException(503, "UI_PASSWORD ist nicht gesetzt")
+    ok = secrets.compare_digest(creds.username.encode(), UI_USER.encode()) and \
+        secrets.compare_digest(creds.password.encode(), UI_PASSWORD.encode())
+    if not ok:
+        raise HTTPException(401, "Anmeldung erforderlich", headers={"WWW-Authenticate": "Basic"})
+    return creds.username
+
+
+def _tz() -> ZoneInfo:
+    try:
+        return ZoneInfo(load_config().timezone)
+    except Exception:
+        return ZoneInfo("Europe/Vienna")
+
+
+def localtime(value) -> str:
+    if not value:
+        return "–"
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    if value.tzinfo is None:
+        return value.strftime("%d.%m.%Y %H:%M")
+    return value.astimezone(_tz()).strftime("%d.%m.%Y %H:%M")
+
+
+def size(n) -> str:
+    n = float(n or 0)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            return f"{n:.0f} {u}" if u == "B" else f"{n:.1f} {u}"
+        n /= 1024
+
+
+def backup_time(name: str) -> str:
+    try:
+        return localtime(datetime.strptime(name, "%Y-%m-%dT%H%M%SZ").replace(tzinfo=ZoneInfo("UTC")))
+    except ValueError:
+        return name
+
+
+tpl.env.filters.update(localtime=localtime, size=size, backup_time=backup_time)
+
+
+def _startup():
+    global scheduler
+    state.mark_interrupted_runs()
+    try:
+        ensure_key()
+    except Exception as e:
+        logging.getLogger("eegbackup").warning("SSH-Schlüssel nicht erzeugt: %s", e)
+    scheduler = Scheduler()
+    scheduler.reload()
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    _startup()
+    yield
+    if scheduler:
+        scheduler.s.shutdown(wait=False)
+
+
+app = FastAPI(title="eegabrechnung-backup", docs_url=None, redoc_url=None, lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+
+def _render(request: Request, name: str, **ctx):
+    ctx.setdefault("running", current_job())
+    return tpl.TemplateResponse(request, name, ctx)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "running": current_job()}
+
+
+@app.get("/", response_class=HTMLResponse)
+def index(request: Request, _: str = Depends(auth), msg: str = ""):
+    cfg_error = None
+    cfg = None
+    try:
+        cfg = load_config()
+    except FileNotFoundError:
+        cfg_error = "Noch keine Konfiguration – bitte unter „Konfiguration“ anlegen."
+    except Exception as e:
+        cfg_error = f"Konfiguration ungültig: {e}"
+    return _render(
+        request, "index.html", cfg=cfg, cfg_error=cfg_error, msg=msg,
+        sched_error=scheduler.error if scheduler else None,
+        next_runs=scheduler.next_runs() if scheduler else {},
+        last_backup=state.last_run("backup"), last_repl=state.last_run("replication"),
+        last_web=state.last_run("website"),
+        runs=state.list_runs(25), mappings=state.list_mappings(),
+    )
+
+
+@app.post("/run/{kind}")
+def run_now(kind: str, _: str = Depends(auth)):
+    if kind not in ("backup", "replication", "website"):
+        raise HTTPException(404)
+    try:
+        ok = start(kind)
+    except Exception as e:
+        return RedirectResponse(f"/?msg=Fehler: {e}", 303)
+    return RedirectResponse("/?msg=" + ("Job gestartet" if ok else "Es läuft bereits ein Job"), 303)
+
+
+@app.get("/runs/{run_id}", response_class=HTMLResponse)
+def run_detail(request: Request, run_id: int, _: str = Depends(auth)):
+    run = state.get_run(run_id)
+    if not run:
+        raise HTTPException(404)
+    return _render(request, "run.html", run=run)
+
+
+@app.get("/backups", response_class=HTMLResponse)
+def backups(request: Request, _: str = Depends(auth)):
+    try:
+        cfg = load_config()
+        instances = list(cfg.instances)
+    except Exception:
+        instances = []
+    return _render(request, "backups.html", backups=list_local(), instances=instances)
+
+
+@app.get("/backups/{name}/{path:path}")
+def download(name: str, path: str, _: str = Depends(auth)):
+    base = (BACKUP_DIR / name).resolve()
+    f = (base / path).resolve()
+    if not str(f).startswith(str(BACKUP_DIR.resolve()) + os.sep) or not f.is_relative_to(base) or not f.is_file():
+        raise HTTPException(404)
+    return FileResponse(f, filename=f.name)
+
+
+@app.post("/restore")
+def restore(backup_name: str = Form(...), eeg_id: str = Form(...), instance: str = Form(...),
+            target_eeg_id: str = Form(""), confirm: str = Form(""), _: str = Depends(auth)):
+    if confirm.strip() != "WIEDERHERSTELLEN":
+        return RedirectResponse("/?msg=Restore abgebrochen: Bestätigung fehlt", 303)
+    create = target_eeg_id.strip().lower() in ("", "neu", "new")
+    ok = start("restore", backup_name=backup_name, eeg_id=eeg_id, instance=instance,
+               target_eeg_id=None if create else target_eeg_id.strip(), create=create)
+    return RedirectResponse("/?msg=" + ("Restore gestartet" if ok else "Es läuft bereits ein Job"), 303)
+
+
+@app.post("/mappings/delete")
+def mapping_delete(source_instance: str = Form(...), target_instance: str = Form(...),
+                   source_id: str = Form(...), _: str = Depends(auth)):
+    state.delete_mapping(source_instance, target_instance, source_id)
+    return RedirectResponse("/?msg=Zuordnung entfernt", 303)
+
+
+@app.get("/config", response_class=HTMLResponse)
+def config_get(request: Request, _: str = Depends(auth)):
+    return _render(request, "config.html", text=read_config_text(), error=None, saved=False,
+                   pubkey=public_key(), path=str(CONFIG_PATH), sections=ALL_SECTIONS)
+
+
+@app.post("/config", response_class=HTMLResponse)
+def config_post(request: Request, text: str = Form(...), _: str = Depends(auth)):
+    error, saved = None, False
+    try:
+        save_config_text(text.replace("\r\n", "\n"))
+        saved = True
+        if scheduler:
+            scheduler.reload()
+            if scheduler.error:
+                error = scheduler.error
+    except Exception as e:
+        error = str(e)
+    return _render(request, "config.html", text=text, error=error, saved=saved,
+                   pubkey=public_key(), path=str(CONFIG_PATH), sections=ALL_SECTIONS)
+
+
+@app.post("/test", response_class=HTMLResponse)
+def test(request: Request, _: str = Depends(auth)):
+    """Verbindungstest aller Instanzen und Ziele."""
+    results = []
+    try:
+        cfg = load_config()
+    except Exception as e:
+        return _render(request, "test.html", results=[("Konfiguration", False, str(e))])
+    for key, inst in cfg.instances.items():
+        label = f"Instanz {key}" + (f" ({inst.label})" if inst.label else "")
+        try:
+            with api_endpoint(inst) as url, EegApi(url, inst.api) as api:
+                eegs = api.list_eegs()
+            results.append((f"{label}: API", True,
+                            f"Login ok, {len(eegs)} EEG(s): " + ", ".join(e.get("name", "?") for e in eegs[:20])))
+        except Exception as e:
+            results.append((f"{label}: API", False, str(e)))
+        if inst.host_access != "none":
+            try:
+                p = HostOps(inst).probe()
+                results.append((f"{label}: Host ({inst.host_access})", True,
+                                f"Postgres: {p['postgres_container']}, Volumes: {', '.join(p['volumes']) or '–'}, "
+                                f"Version: {p['app_version']}"))
+            except Exception as e:
+                results.append((f"{label}: Host ({inst.host_access})", False, str(e)))
+            fs_warn = same_filesystem_warning(inst)
+            if fs_warn:
+                results.append((f"{label}: Dateisystem", False, fs_warn))
+    for t in cfg.backup.targets:
+        try:
+            results.append((f"Ziel {t.name} ({t.type})", True, Target(t).test()))
+        except Exception as e:
+            results.append((f"Ziel {t.name} ({t.type})", False, str(e)))
+    for site in cfg.websites.sites:
+        try:
+            results.append((f"Website {site.name} ({site.protocol}://{site.host}{site.path})", True,
+                            W.probe_site(site)))
+        except Exception as e:
+            results.append((f"Website {site.name} ({site.protocol}://{site.host})", False, str(e)))
+    if cfg.notifications.email:
+        results.append(("E-Mail", None, "wird nicht automatisch getestet – Button „Test-Mail“ nutzen"))
+    return _render(request, "test.html", results=results)
+
+
+@app.post("/test-mail")
+def test_mail(_: str = Depends(auth)):
+    from .notify import send_mail
+    try:
+        send_mail(load_config(), "[eegabrechnung-backup] Test", "Test-Nachricht der Backup-Appliance.")
+        return RedirectResponse("/?msg=Test-Mail versendet", 303)
+    except Exception as e:
+        return RedirectResponse(f"/?msg=Test-Mail fehlgeschlagen: {e}", 303)
+
+
+@app.get("/api/status")
+def api_status(_: str = Depends(auth)):
+    return JSONResponse({
+        "running": current_job(),
+        "last_backup": state.last_run("backup"),
+        "last_replication": state.last_run("replication"),
+        "next_runs": {k: v.isoformat() if v else None for k, v in (scheduler.next_runs() if scheduler else {}).items()},
+    })
+
+
+# ------------------------------------------------------------------ Websites
+
+def _sites():
+    try:
+        return load_config().websites
+    except Exception:
+        return None
+
+
+@app.get("/websites", response_class=HTMLResponse)
+def websites(request: Request, _: str = Depends(auth), msg: str = ""):
+    wc = _sites()
+    sites = []
+    for s in (wc.sites if wc else []):
+        sites.append({"cfg": s, "snaps": W.list_snapshots(s.name)})
+    return _render(request, "websites.html", wc=wc, sites=sites, msg=msg,
+                   last=state.list_runs(10, "website") + state.list_runs(10, "website-restore"))
+
+
+@app.post("/websites/run")
+def websites_run(site: str = Form(""), _: str = Depends(auth)):
+    ok = start("website", only=site or None)
+    return RedirectResponse("/websites?msg=" + ("Sicherung gestartet" if ok else "Es läuft bereits ein Job"), 303)
+
+
+@app.get("/websites/{site}/{snap}", response_class=HTMLResponse)
+def website_browse(request: Request, site: str, snap: str, path: str = "", msg: str = "",
+                   _: str = Depends(auth)):
+    try:
+        root = W.snapshot_dir(site, snap)
+        rel = W.safe_rel(path)
+    except W.WebsiteError as e:
+        raise HTTPException(404, str(e))
+    d = root / rel if rel else root
+    if not d.is_dir():
+        raise HTTPException(404)
+    entries = []
+    for e in sorted(d.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+        st = e.stat()
+        entries.append({"name": e.name, "dir": e.is_dir(), "size": st.st_size,
+                        "mtime": datetime.fromtimestamp(st.st_mtime).astimezone(),
+                        "rel": f"{rel}/{e.name}" if rel else e.name})
+    crumbs, acc = [], ""
+    for part in rel.split("/") if rel else []:
+        acc = f"{acc}/{part}" if acc else part
+        crumbs.append((part, acc))
+    wc = _sites()
+    meta = next((x for x in W.list_snapshots(site) if x["name"] == snap), {})
+    return _render(request, "website_browse.html", site=site, snap=snap, rel=rel, entries=entries,
+                   crumbs=crumbs, meta=meta, msg=msg, sites=[x.name for x in (wc.sites if wc else [])])
+
+
+@app.get("/websites/{site}/{snap}/download")
+def website_download(site: str, snap: str, path: str = "", _: str = Depends(auth)):
+    try:
+        root = W.snapshot_dir(site, snap)
+        rel = W.safe_rel(path)
+        f = root / rel if rel else root
+        if f.is_file():
+            return FileResponse(f, filename=f.name)
+        z = W.zip_path(site, snap, rel)
+    except W.WebsiteError as e:
+        raise HTTPException(404, str(e))
+    from starlette.background import BackgroundTask
+    return FileResponse(z, filename=z.name, background=BackgroundTask(z.unlink))
+
+
+@app.post("/websites/restore")
+def website_restore(site: str = Form(...), snap: str = Form(...), path: str = Form(""),
+                    target_site: str = Form(...), mode: str = Form("copy"), dry_run: str = Form(""),
+                    confirm: str = Form(""), _: str = Depends(auth)):
+    dry = dry_run == "on"
+    if not dry and confirm.strip() != "WIEDERHERSTELLEN":
+        from urllib.parse import quote
+        return RedirectResponse(f"/websites/{site}/{snap}?path={quote(path)}&msg=" + quote("Abgebrochen: Bestätigung fehlt"), 303)
+    ok = start("website-restore", site=site, snap=snap, path=path, target_site=target_site,
+               mode=mode, dry_run=dry)
+    if not ok:
+        return RedirectResponse("/websites?msg=Es läuft bereits ein Job", 303)
+    import time as _t
+    _t.sleep(0.3)
+    last = state.last_run("website-restore")
+    return RedirectResponse(f"/runs/{last['id']}" if last else "/websites", 303)

@@ -1,0 +1,66 @@
+import os
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+for _f in (ROOT / "tests/fakebin").iterdir():
+    _f.chmod(0o755)
+os.environ.setdefault("RCLONE_BIN", str(ROOT / "tests/fakebin/rclone"))
+sys.path.insert(0, str(ROOT))
+
+from app import retention  # noqa: E402
+from app.config import InstanceConfig, Retention, TargetConfig  # noqa: E402
+
+
+def names(days):
+    base = datetime(2026, 12, 1, 2, 15)
+    return [(base - timedelta(days=d)).strftime(retention.FMT) for d in range(days)]
+
+
+def test_gfs():
+    n = names(400)
+    keep = retention.select_keep(n, Retention(keep_last=2, daily=7, weekly=4, monthly=12, yearly=2))
+    assert all(x in keep for x in n[:7])  # 7 Tagessicherungen
+    assert len(keep) <= 2 + 7 + 4 + 12 + 2
+    assert len([k for k in keep if k.startswith("2025")]) >= 1  # Jahres-/Monatssicherung reicht zurück
+    assert set(retention.select_delete(n, Retention())) == set(n) - retention.select_keep(n, Retention())
+    assert retention.select_delete(["foo", "2026-01-01"], Retention(keep_last=0, daily=0, weekly=0, monthly=0)) == []
+
+
+def test_rclone_configs():
+    from app.targets import build_rclone_config
+    t, r = build_rclone_config(TargetConfig(name="nas", type="smb", host="nas", user="u", password="p", share="bk"))
+    assert "type = smb" in t and "pass = OBS" in t and r == "t_nas:bk/eegabrechnung-backup"
+    t, r = build_rclone_config(TargetConfig(name="s3", type="s3", bucket="b", access_key_id="a",
+                                            secret_access_key="s", endpoint="https://x", encrypt_password="k"))
+    assert "type = crypt" in t and "remote = t_s3:b/eegabrechnung-backup" in t and r == "c_s3:"
+    t, r = build_rclone_config(TargetConfig(name="sb", type="sftp", host="h", user="u", port=23))
+    assert "key_file" in t and "port = 23" in t
+
+
+def test_ssh_argv_and_tunnel_target():
+    from app.remote import Executor
+    i = InstanceConfig.model_validate({"api": {"url": "http://127.0.0.1:8101/api/v1", "email": "a", "password": "b"},
+                                       "tunnel": True, "host_access": "ssh",
+                                       "ssh": {"host": "eeg.local", "user": "bk"}})
+    assert i.api.url == "http://127.0.0.1:8101" and i.api_target() == ("127.0.0.1", 8101)
+    argv = Executor(i)._argv("docker ps")
+    assert argv[0] == "ssh" and "bk@eeg.local" in argv and argv[-1] == "docker ps"
+
+
+def test_example_config_is_valid():
+    from app.config import parse_config
+    cfg = parse_config((ROOT / "config.example.yaml").read_text())
+    assert cfg.notifications.send == "failure" and cfg.instances["primary"].compose.dir == "/srv/eegabrechnung"
+
+
+def test_website_rclone_config():
+    from app.config import WebsiteConfig
+    from app.jobs.website import site_rclone_config
+    t, r = site_rclone_config(WebsiteConfig(name="w", host="ftp.x", user="u", password="p", path="/htdocs"))
+    assert "type = ftp" in t and "explicit_tls = true" in t and "port = 21" in t and r == "w_w:/htdocs"
+    t, _ = site_rclone_config(WebsiteConfig(name="w", host="ftp.x", user="u", password="p", protocol="ftps-implicit"))
+    assert "tls = true" in t and "port = 990" in t
+    t, r = site_rclone_config(WebsiteConfig(name="w", host="h", user="u", protocol="sftp", path="var/www"))
+    assert "type = sftp" in t and "key_file" in t and r == "w_w:/var/www"

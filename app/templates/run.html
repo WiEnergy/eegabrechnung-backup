@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block head %}{% if run.status == "running" %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block content %}
+<h1>{{ run.kind }} #{{ run.id }} <span class="st st-{{ run.status }}">{{ run.status }}</span></h1>
+<p class="muted">Auslöser: {{ run.trigger }} · Start {{ run.started_at|localtime }} · Ende {{ run.finished_at|localtime }}</p>
+<table class="log">
+{% for l in run.logs %}
+<tr class="lv-{{ l.level }}"><td class="ts">{{ l.ts|localtime }}</td><td>{{ l.level }}</td><td><pre>{{ l.msg }}</pre></td></tr>
+{% endfor %}
+</table>
+{% if run.summary %}<details><summary>Zusammenfassung (JSON)</summary><pre>{{ run.summary|tojson(indent=2) }}</pre></details>{% endif %}
+{% endblock %}

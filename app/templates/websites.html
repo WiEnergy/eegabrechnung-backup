@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block head %}{% if running %}<meta http-equiv="refresh" content="10">{% endif %}{% endblock %}
+{% block content %}
+{% if msg %}<div class="note">{{ msg }}</div>{% endif %}
+<h1>Websites</h1>
+{% if not wc or not wc.sites %}
+<p class="muted">Noch keine Website konfiguriert – unter „Konfiguration“ im Abschnitt <code>websites</code> eintragen.</p>
+{% else %}
+{% if not wc.enabled %}<div class="alert">Zeitplan aus (<code>websites.enabled: false</code>) – nur manuelle Sicherung.</div>{% endif %}
+{% for s in sites %}
+<div class="card site">
+  <div class="site-head">
+    <div><h2>{{ s.cfg.label or s.cfg.name }}</h2>
+      <p class="muted small">{{ s.cfg.protocol }}://{{ s.cfg.user }}@{{ s.cfg.host }}{{ s.cfg.path }}
+        {% if s.cfg.exclude %} · ausgeschlossen: {{ s.cfg.exclude|join(", ") }}{% endif %}</p></div>
+    <form method="post" action="/websites/run"><input type="hidden" name="site" value="{{ s.cfg.name }}">
+      <button {% if running %}disabled{% endif %}>Jetzt sichern</button></form>
+  </div>
+  {% if s.snaps %}
+  <table>
+    <tr><th>Stand</th><th>Dateien</th><th>Größe</th><th>Änderungen zum Vorstand</th><th></th></tr>
+    {% for sn in s.snaps %}
+    <tr>
+      <td>{{ sn.name|backup_time }}</td><td>{{ sn.files }}</td><td>{{ sn.bytes|size }}</td>
+      <td class="small">{{ sn.new }} neu · {{ sn.changed }} geändert · {{ sn.deleted }} gelöscht</td>
+      <td><a href="/websites/{{ s.cfg.name }}/{{ sn.name }}">Ansehen / wiederherstellen</a></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">Noch keine Stände.</p>{% endif %}
+</div>
+{% endfor %}
+{% endif %}
+{% if last %}
+<h2>Letzte Website-Läufe</h2>
+<table>
+<tr><th>#</th><th>Art</th><th>Start</th><th>Status</th></tr>
+{% for r in last|sort(attribute="id", reverse=True) %}
+<tr><td><a href="/runs/{{ r.id }}">{{ r.id }}</a></td><td>{{ r.kind }}</td><td>{{ r.started_at|localtime }}</td>
+<td><span class="st st-{{ r.status }}">{{ r.status }}</span></td></tr>
+{% endfor %}
+</table>
+{% endif %}
+{% endblock %}

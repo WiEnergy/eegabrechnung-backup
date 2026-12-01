@@ -1,2 +1,200 @@
-# eegabrechnung-backup
-Backup Appliance für eegabrechnung und Webauftritt von Energiegemeinschaften
+# eegabrechnung Backup & Replikation
+
+Eigenständige Docker-Appliance für [eegabrechnung](https://github.com/lutzerb/eegabrechnung-public):
+
+- **Backup**: je EEG der JSON-Export der App, die komplette Datenbank (`pg_dump`), die Docker-Volumes (Rechnungs-PDFs, Dokumente, Kampagnen-Anhänge, Prognosemodelle, Caddy-Zertifikate) und die App-Konfiguration (`.env`, Compose-Dateien, Caddyfile, `secrets/`).
+- **Ziele**: lokal plus beliebig viele externe Ziele – SFTP/SSH, SMB/NAS, S3-kompatibel, lokal gemountete Laufwerke –, optional clientseitig verschlüsselt, mit Aufbewahrung nach Tag/Woche/Monat/Jahr.
+- **Replikation**: jede EEG wird regelmäßig per Export → Restore in eine Standby-Abrechnungsinstanz übertragen und danach gegengeprüft.
+- **Websites**: Webspace der Energiegemeinschaften beim Provider per FTP, FTPS oder SFTP sichern; einzelne Dateien, Verzeichnisse oder die ganze Website aus jedem Stand zurückspielen.
+- **Weboberfläche**: Status, Verlauf mit Protokoll, „Jetzt starten“, Verbindungstest, Download einzelner Sicherungen, Wiederherstellen einzelner EEGs, Konfiguration.
+- **Benachrichtigung** per E-Mail, Webhook und Healthcheck-Ping (z. B. healthchecks.io).
+
+Die Appliance kann auf einem beliebigen Rechner laufen (eigener Host, NAS mit Docker, Standby-Rechner, VPS). Sie erreicht die eegabrechnung-Instanzen per SSH: Tunnel zur API (die nur auf `127.0.0.1:8101` lauscht) und `docker`-Befehle für Datenbank und Volumes.
+
+```
+             SSH (Tunnel + docker)                         SSH (Tunnel)
+ Produktion ◄──────────────────────── Appliance ─────────────────────────► Standby
+ eegabrechnung                        /data/backups  ──► NAS / SFTP / S3     eegabrechnung
+```
+
+## Was ist wo gesichert?
+
+| Inhalt | EEG-Export (App) | DB-Dump | Volumes | Konfig |
+|---|:-:|:-:|:-:|:-:|
+| EEG-Einstellungen (Preise, Rechnungsnummern, SEPA, DATEV) | ✓ | ✓ | | |
+| Mitglieder, Zählpunkte, Tarifpläne, Abrechnungsläufe | ✓ | ✓ | | |
+| Rechnungen (Kopfdaten) | ✓ | ✓ | | |
+| Rechnungspositionen (`invoice_lines`) | – | ✓ | | |
+| Rechnungs-PDFs | – | | ✓ | |
+| Mehrfachteilnahmen, Messwerte | ✓ | ✓ | | |
+| EA-Buchhaltung, EDA-Prozesse/-Nachrichten, Zusatzzähler, Onboarding, Kampagnen, E-Mail-Protokoll, Empfehlungen, SEPA-Mandatshistorie | – | ✓ | (Anhänge) | |
+| Benutzer, Organisationen, Domains, API-Schlüssel | – | ✓ | | |
+| Mail-/EDA-Zugangsdaten (verschlüsselt) | – | ✓ | | Schlüssel in `.env` |
+| `.env` (JWT_SECRET, CREDENTIAL_ENCRYPTION_KEY …), Compose, Caddyfile | | | | ✓ |
+
+Der EEG-Export der App enthält also **nicht** die ganze Datenbank. Für eine Standby-Abrechnung reicht er (Stammdaten, Tarife, Rechnungen, Messwerte); für eine vollständige Wiederherstellung nach einem Totalausfall ist der **DB-Dump zusammen mit der `.env`** maßgeblich – ohne den `CREDENTIAL_ENCRYPTION_KEY` aus der `.env` sind die gespeicherten Mail-/EDA-Zugangsdaten nicht mehr lesbar.
+
+## Installation
+
+```bash
+# auf einem eigenen Dateisystem, nicht unter /srv neben eegabrechnung (siehe unten)
+git clone <dieses-repo> /mnt/backup/eegabrechnung-backup     # oder ZIP entpacken
+cd /mnt/backup/eegabrechnung-backup
+cp .env.example .env            # UI_PASSWORD und API-Passwörter setzen
+docker compose up -d --build
+```
+
+### Eigenes Dateisystem
+
+Läuft die Appliance auf demselben Host wie eegabrechnung (`/srv/eegabrechnung`), muss sie mit ihren Sicherungen auf einem **eigenen Dateisystem** liegen – eigene Platte, eigene Partition oder USB-/NAS-Laufwerk, nicht einfach ein Verzeichnis daneben. Sonst gilt:
+
+- Fällt die Platte aus oder wird das Dateisystem beschädigt, sind Abrechnung **und** Sicherungen weg.
+- Läuft das Backup die Platte voll, steht auch die Postgres-Datenbank der Abrechnung.
+
+Entscheidend ist `DATA_PATH` in der `.env` (dort liegen Konfiguration, SSH-Schlüssel und `backups/`), z. B. `DATA_PATH=/mnt/backup/eegabrechnung-backup/data`. Prüfen:
+
+```bash
+df /srv/eegabrechnung /mnt/backup/eegabrechnung-backup/data   # "Filesystem" muss verschieden sein
+```
+
+Bei `host_access: local` prüft die Appliance das bei jedem Backup und beim Verbindungstest selbst und warnt, wenn beide auf demselben Dateisystem liegen. Unabhängig davon sollte mindestens ein externes Ziel (NAS, SFTP, S3) konfiguriert sein – eine Kopie auf demselben Rechner schützt nicht gegen Diebstahl, Brand oder Überspannung.
+
+Weboberfläche: `http://127.0.0.1:8090` (Benutzer `admin`, Passwort aus `.env`). Für Zugriff aus dem LAN `BIND_ADDR=0.0.0.0` setzen.
+
+### 1. Backup-Benutzer auf den eegabrechnung-Hosts
+
+Auf Produktions- und Standby-Host (einmalig, als root):
+
+```bash
+adduser --disabled-password --gecos "" eegbackup
+usermod -aG docker eegbackup           # für pg_dump, Volumes, Versionsabfrage
+install -d -m 700 -o eegbackup -g eegbackup /home/eegbackup/.ssh
+# öffentlichen Schlüssel aus der Weboberfläche (Konfiguration → SSH-Schlüssel) eintragen:
+echo "ssh-ed25519 AAAA… eegabrechnung-backup" >> /home/eegbackup/.ssh/authorized_keys
+chown eegbackup: /home/eegbackup/.ssh/authorized_keys
+# Lesezugriff auf .env und Compose-Dateien:
+setfacl -m u:eegbackup:rX /srv/eegabrechnung /srv/eegabrechnung/caddy
+setfacl -m u:eegbackup:r /srv/eegabrechnung/.env
+```
+
+Hinweis: Mitglied der `docker`-Gruppe zu sein entspricht praktisch root-Rechten. Wer das nicht will, setzt `compose.docker: sudo docker` und erlaubt in `/etc/sudoers.d/` gezielt nur die benötigten `docker ps/volume ls/exec/run`-Aufrufe.
+
+### 2. API-Benutzer in eegabrechnung
+
+In beiden Instanzen einen eigenen Benutzer mit Rolle **admin** anlegen (z. B. `backup@eeg-wienergy.at`). Der Export ist für jeden Benutzer mit EEG-Zugriff möglich, der Restore in der Standby nur für Admins. Die Appliance sieht alle EEGs der Organisation dieses Benutzers.
+
+### 3. Konfiguration
+
+Unter **Konfiguration** die YAML-Datei anpassen (Vorlage: `config.example.yaml`), speichern, dann **Verbindung testen**. Erst wenn alles grün ist, `replication.enabled: true` setzen.
+
+Läuft die Appliance direkt auf dem Produktionshost, geht es auch ohne SSH: `host_access: local`, `tunnel: false`, `api.url: http://127.0.0.1:8101` mit `network_mode: host` – und in `docker-compose.yaml` den Docker-Socket sowie das eegabrechnung-Verzeichnis (read-only) einhängen.
+
+## Standby-Instanz – wichtig
+
+Die Standby ist eine normale eegabrechnung-Installation auf einem anderen Rechner. Damit sie nichts verschickt und keine Marktkommunikation stört:
+
+- **ohne `--profile eda` starten** – sonst holt der EDA-Worker der Standby Nachrichten aus demselben Postfach ab.
+- Kein SMTP für die Standby-EEGs hinterlegen (die Replikation überträgt keine Zugangsdaten; Auto-Abrechnung wird beim Anlegen nicht übernommen).
+- **gleiche Version** wie die Produktion betreiben. Die Appliance vergleicht die Git-Stände beider Hosts und warnt bei Abweichung.
+- Die Standby nicht öffentlich erreichbar machen (kein Cloudflare-Tunnel, keine Mitgliederportal-Domain).
+
+Bei jeder Replikation werden in der Standby-EEG Mitglieder, Zählpunkte, Tarife, Abrechnungsläufe, Rechnungen, Mehrfachteilnahmen und Messwerte durch den Stand der Produktion **ersetzt**. Änderungen in der Standby gehen beim nächsten Lauf verloren – sie ist eine Lesekopie, bis man im Notfall umschaltet (dann Replikation ausschalten).
+
+Zuordnung Produktion → Standby: feste `mappings` in der Konfiguration, sonst gemerkte Zuordnung, sonst gleichnamige EEG, sonst wird die EEG neu angelegt. Zuordnungen lassen sich in der Übersicht entfernen.
+
+### Grenze 256 MB
+
+eegabrechnung nimmt beim Restore Dateien bis 256 MB an (und lädt sie komplett in den Speicher). Große EEGs mit vielen Jahren 15-Minuten-Werten können darüber liegen. `replication.oversize`:
+
+- `fail` (Standard): die EEG wird nicht übertragen, der Lauf meldet einen Fehler.
+- `without_readings`: alles außer Messwerten wird übertragen; die Messwerte der Standby bleiben auf altem Stand.
+
+Das Backup selbst hat keine Grenze (der Export wird gestreamt).
+
+## Wiederherstellen
+
+**Einzelne EEG** (über die App): Sicherungen → EEG → „Wiederherstellen…“, Instanz wählen, Ziel-EEG-ID angeben oder leer lassen (= neu anlegen), mit `WIEDERHERSTELLEN` bestätigen. Danach werden die Anzahlen gegengeprüft.
+
+**Ganze Installation** (z. B. neuer Server):
+
+```bash
+# 1. Konfiguration auspacken (enthält .env!) und eegabrechnung in derselben Version auschecken
+mkdir -p /srv/eegabrechnung && cd /srv/eegabrechnung
+git clone https://github.com/lutzerb/eegabrechnung-public . && git checkout <app_version aus manifest.json>
+tar xzf /pfad/zur/sicherung/config/app-config.tar.gz
+
+# 2. nur Postgres starten und Dump einspielen
+docker compose up -d eegabrechnung-postgres
+docker compose exec -T eegabrechnung-postgres sh -c \
+  'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner' \
+  < /pfad/zur/sicherung/database/eegabrechnung.dump
+
+# 3. Volumes zurückspielen (Name je nach Compose-Projekt)
+for f in /pfad/zur/sicherung/files/*.tar.gz; do
+  v=$(basename "$f" .tar.gz); docker volume create "$v"
+  docker run --rm -v "$v":/v -v "$(dirname "$f")":/b:ro alpine tar xzf "/b/$(basename "$f")" -C /v
+done
+
+# 4. alles starten
+docker compose up -d --build
+```
+
+Verschlüsselte Ziele (`encrypt_password`) mit rclone und demselben Passwort (und ggf. `encrypt_salt`) als `crypt`-Remote lesen.
+
+## Aufbau einer Sicherung
+
+```
+/data/backups/2026-12-01T011500Z/
+  manifest.json                 Inhalt, Größen, SHA-256, Anzahlen, App-/Schema-Version
+  eeg/<Name>__<EEG-ID>.json.gz  Export der App je EEG
+  database/eegabrechnung.dump   pg_dump (custom format)
+  files/<volume>.tar.gz         Docker-Volumes (ohne Postgres-Datenvolume)
+  config/app-config.tar.gz      .env, Compose-Dateien, Caddyfile, secrets/
+```
+
+Nur fehlerfreie Läufe werden auf externe Ziele hochgeladen und dort mit `rclone check` kontrolliert. Fehlerhafte Läufe bleiben lokal, zählen nicht für die Aufbewahrung und werden nach 7 Tagen gelöscht.
+
+## Websites sichern und wiederherstellen
+
+Im Abschnitt `websites` der Konfiguration beliebig viele Webauftritte eintragen (Zugangsdaten vom Provider, Wurzelverzeichnis, Ausschlüsse). Die Appliance spiegelt den Webspace nach Zeitplan in einen neuen **Stand** unter `DATA_PATH/websites/<name>/<Zeitpunkt>/`. Unveränderte Dateien werden als Hardlink auf den vorigen Stand angelegt, jeder weitere Stand belegt also nur so viel Platz wie die Änderungen. Mit `upload_to_targets: true` landen die Stände zusätzlich auf den Backup-Zielen (Unterordner `websites/<name>/`) mit eigener Aufbewahrung.
+
+Schutz vor einem „leeren“ Stand: Findet die Sicherung weniger als die Hälfte der Dateien des letzten Stands (`min_file_ratio`), wird sie verworfen und als Fehler gemeldet – etwa bei falschem Pfad, gesperrtem Zugang oder einer gelöschten Website. Die bisherigen Stände bleiben unberührt.
+
+**Wiederherstellen** unter *Websites → Stand ansehen*:
+
+- Im Stand durch die Verzeichnisse blättern, einzelne Dateien herunterladen oder Verzeichnisse als ZIP.
+- „wiederherstellen“ bei einer Datei/einem Verzeichnis oder leeres Feld für die gesamte Website.
+- **zurückkopieren**: fehlende und abweichende Dateien werden auf den Server geschrieben, nichts wird gelöscht.
+- **exakt spiegeln**: zusätzlich werden Dateien gelöscht, die es im Stand nicht gab (z. B. nach einem Hack eingeschleuste Dateien). Ausgeschlossene Pfade (`exclude`) bleiben dabei unangetastet.
+- **nur Vorschau** ist voreingestellt und zeigt im Protokoll, was kopiert bzw. gelöscht würde. Für die echte Wiederherstellung Haken entfernen und mit `WIEDERHERSTELLEN` bestätigen.
+- „Auf Website“ erlaubt das Zurückspielen in eine andere konfigurierte Website, z. B. beim Umzug zu einem neuen Provider.
+
+Tipp: vor einer Wiederherstellung „Jetzt sichern“ – dann lässt sich auch die Wiederherstellung rückgängig machen.
+
+Grenzen: Gesichert werden die **Dateien** im Webspace. Eine Datenbank der Website (z. B. MySQL bei WordPress) ist per FTP nicht erreichbar – dafür die Datensicherung des Providers nutzen oder einen regelmäßigen Datenbank-Export in den Webspace legen lassen, dann wird er mitgesichert. Inhalte eines Homepage-Baukastens, die nicht als Dateien im Webspace liegen, sind ebenfalls nicht erfasst. FTP ohne Verschlüsselung überträgt das Passwort im Klartext – wenn der Provider es anbietet, `ftps` oder `sftp` verwenden. Benötigt wird rclone ab 1.63 (im Image enthalten); bei älteren Versionen wird jeder Stand vollständig neu geladen statt per Hardlink.
+
+## Kommandozeile
+
+```bash
+docker compose exec eegabrechnung-backup python -m app backup
+docker compose exec eegabrechnung-backup python -m app replicate
+docker compose exec eegabrechnung-backup python -m app website
+docker compose exec eegabrechnung-backup python -m app check-config
+```
+
+## Entwicklung / Tests
+
+```bash
+pip install -r requirements.txt pytest
+python -m pytest tests
+```
+
+Die Tests laufen gegen einen Nachbau der eegabrechnung-API (`tests/mock_eeg.py`, Verhalten wie `api/internal/handler/backup.go`) und Platzhalter für `docker`/`rclone`; der FTP-Server wird durch ein Verzeichnis nachgebildet.
+
+## Lizenz
+
+Copyright (C) 2026 WiEnergy und Mitwirkende
+
+Dieses Programm ist freie Software: Sie können es unter den Bedingungen der
+[GNU Affero General Public License Version 3](LICENSE) weitergeben und/oder verändern.
+Es wird OHNE JEDE GEWÄHRLEISTUNG bereitgestellt.

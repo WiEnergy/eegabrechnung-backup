@@ -1,0 +1,139 @@
+# eegabrechnung Backup & Replikation – Beispielkonfiguration
+# Geheimnisse können als ${VARIABLE} aus der Umgebung (.env) kommen.
+
+timezone: Europe/Vienna
+
+instances:
+  # Produktivinstanz (z. B. der Debian-Rechner zuhause)
+  primary:
+    label: Produktion
+    api:
+      # Adresse der API AUF dem Host (eegabrechnung bindet sie an 127.0.0.1:8101).
+      # Mit tunnel: true baut die Appliance dorthin einen SSH-Tunnel auf.
+      url: http://127.0.0.1:8101
+      email: backup@eeg-wienergy.at        # Benutzer mit Rolle admin
+      password: ${PRIMARY_API_PASSWORD}
+    tunnel: true
+    ssh:
+      host: eegabrechnung.local            # Hostname/IP, Tailscale-Name, …
+      port: 22
+      user: eegbackup                      # muss "docker" ausführen dürfen (docker-Gruppe)
+    host_access: ssh                       # ssh | local | none
+    compose:
+      dir: /srv/eegabrechnung              # Verzeichnis mit docker-compose.yaml und .env
+      # project: eegabrechnung             # Standard: Verzeichnisname
+      # docker: sudo docker                # falls nötig
+
+  # Standby-Abrechnungsinstanz (anderer Rechner)
+  standby:
+    label: Standby
+    api:
+      url: http://127.0.0.1:8101
+      email: backup@eeg-wienergy.at
+      password: ${STANDBY_API_PASSWORD}
+    tunnel: true
+    ssh:
+      host: standby.example.at
+      user: eegbackup
+    host_access: ssh                       # für den Versionsvergleich; "none" geht auch
+    compose:
+      dir: /srv/eegabrechnung
+
+backup:
+  enabled: true
+  schedule: "15 2 * * *"                   # täglich 02:15 (Cron, Zeitzone oben)
+  source: primary
+  eegs:
+    include: []                            # leer = alle; sonst IDs oder Namen
+    exclude: []
+  eeg_export: { enabled: true }            # JSON-Export je EEG über die App
+  database:   { enabled: true }            # pg_dump der gesamten Datenbank
+  files:      { enabled: true }            # Docker-Volumes: Rechnungs-PDFs, Dokumente, Kampagnen, …
+  app_config: { enabled: true }            # .env, Compose-Dateien, Caddyfile, secrets/
+  retention:
+    keep_last: 3
+    daily: 7
+    weekly: 4
+    monthly: 12
+    yearly: 2
+  targets: []
+  # Beispiele für externe Ziele:
+  #  - name: nas
+  #    type: smb
+  #    host: 192.168.1.20
+  #    share: backup
+  #    path: eegabrechnung
+  #    user: eegbackup
+  #    password: geheim
+  #  - name: storagebox
+  #    type: sftp
+  #    host: u123456.your-storagebox.de
+  #    port: 23
+  #    user: u123456
+  #    path: eegabrechnung            # ohne password: SSH-Schlüssel der Appliance
+  #    encrypt_password: ${BACKUP_ENCRYPT_PASSWORD}
+  #  - name: s3
+  #    type: s3
+  #    provider: Other
+  #    endpoint: https://s3.eu-central-1.wasabisys.com
+  #    region: eu-central-1
+  #    bucket: eeg-backup
+  #    path: eegabrechnung
+  #    access_key_id: AKIA...
+  #    secret_access_key: ...
+  #    encrypt_password: ${BACKUP_ENCRYPT_PASSWORD}
+  #    retention: { keep_last: 3, daily: 14, weekly: 8, monthly: 24, yearly: 5 }
+  #  - name: usb
+  #    type: local
+  #    path: /data/usb                # im Container gemountetes Laufwerk
+
+replication:
+  enabled: false                           # nach erfolgreichem Verbindungstest einschalten
+  schedule: "0 */6 * * *"                  # alle 6 Stunden
+  source: primary
+  target: standby
+  eegs:
+    include: []
+    exclude: []
+  sections: [members, meter_points, tariff_schedules, billing_runs, invoices, participations, readings]
+  auto_create: true                        # fehlende EEG in der Standby anlegen
+  match_by_name: true                      # vorhandene Standby-EEG gleichen Namens verwenden
+  mappings: []                             # feste Zuordnung: - { source_id: ..., target_id: ... }
+  max_upload_mb: 250                       # eegabrechnung nimmt Restore-Dateien bis 256 MB an
+  oversize: fail                           # fail | without_readings
+
+# Webauftritte der Energiegemeinschaften (Webspace beim Provider)
+websites:
+  enabled: false
+  schedule: "45 3 * * *"                   # täglich 03:45
+  upload_to_targets: true                  # Stände zusätzlich auf die Backup-Ziele (Unterordner websites/<name>)
+  retention: { keep_last: 3, daily: 7, weekly: 4, monthly: 6 }
+  sites: []
+  #  - name: wienergy
+  #    label: eeg-wienergy.at
+  #    protocol: ftps                      # ftp | ftps (explizit, Port 21) | ftps-implicit (990) | sftp
+  #    host: ftp.example.at
+  #    user: web123
+  #    password: ${WEBSITE_WIENERGY_PASSWORD}
+  #    path: /                             # Wurzel der Website, z. B. /htdocs oder /html
+  #    exclude: ["cache/**", "*.log"]      # rclone-Filter
+  #    # insecure_tls: true                # nur bei selbstsigniertem Zertifikat des Providers
+  #  - name: heiligenstadt
+  #    label: Regionale Energiegemeinschaft Heiligenstadt
+  #    protocol: sftp
+  #    host: ssh.example.at
+  #    user: rehs
+  #    password: ${WEBSITE_HEILIGENSTADT_PASSWORD}
+  #    path: /var/www/html
+
+notifications:
+  send: failure                            # failure | always | never
+  # healthcheck_url: https://hc-ping.com/<uuid>
+  # webhook_url: https://…
+  # email:
+  #   host: smtp.example.at
+  #   port: 587
+  #   user: office@eeg-wienergy.at
+  #   password: ...
+  #   sender: office@eeg-wienergy.at
+  #   to: [office@eeg-wienergy.at]

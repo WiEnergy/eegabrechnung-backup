@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block content %}
+<p><a href="/websites">← Websites</a></p>
+{% if msg %}<div class="alert">{{ msg }}</div>{% endif %}
+<h1>{{ site }} · Stand {{ snap|backup_time }}</h1>
+<p class="muted small">{{ meta.files }} Dateien · {{ meta.bytes|size }} · {{ meta.protocol }}://{{ meta.host }}{{ meta.path }}</p>
+
+<div class="crumbs">
+  <a href="/websites/{{ site }}/{{ snap }}">/</a>
+  {% for name, p in crumbs %} <a href="/websites/{{ site }}/{{ snap }}?path={{ p|urlencode }}">{{ name }}</a> /{% endfor %}
+</div>
+
+<div class="browse">
+<table>
+<tr><th>Name</th><th>Größe</th><th>Geändert</th><th></th></tr>
+{% if rel %}<tr><td colspan="4"><a href="/websites/{{ site }}/{{ snap }}?path={{ (crumbs[-2][1] if crumbs|length > 1 else '')|urlencode }}">..</a></td></tr>{% endif %}
+{% for e in entries %}
+<tr>
+  <td>{% if e.dir %}<span class="dir">▸</span> <a href="/websites/{{ site }}/{{ snap }}?path={{ e.rel|urlencode }}">{{ e.name }}/</a>{% else %}{{ e.name }}{% endif %}</td>
+  <td>{% if not e.dir %}{{ e.size|size }}{% endif %}</td>
+  <td class="small">{{ e.mtime|localtime }}</td>
+  <td class="small"><a href="/websites/{{ site }}/{{ snap }}/download?path={{ e.rel|urlencode }}">{{ "ZIP" if e.dir else "Download" }}</a>
+    · <a href="#" onclick="pick({{ e.rel|tojson }});return false;">wiederherstellen</a></td>
+</tr>
+{% else %}<tr><td colspan="4" class="muted">leer</td></tr>{% endfor %}
+</table>
+
+<form method="post" action="/websites/restore" class="card restore-site" id="rf">
+  <h2>Wiederherstellen</h2>
+  <input type="hidden" name="site" value="{{ site }}">
+  <input type="hidden" name="snap" value="{{ snap }}">
+  <label>Was <input name="path" id="rpath" value="{{ rel }}" placeholder="leer = gesamte Website"></label>
+  <label>Auf Website <select name="target_site">{% for n in sites %}<option {% if n == site %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
+  <label><input type="radio" name="mode" value="copy" checked> zurückkopieren – fehlende/abweichende Dateien überschreiben, nichts löschen</label>
+  <label><input type="radio" name="mode" value="sync"> exakt spiegeln – zusätzlich Dateien löschen, die es in diesem Stand nicht gab</label>
+  <label><input type="checkbox" name="dry_run" checked onchange="document.getElementById('cf').style.display=this.checked?'none':'block'"> nur Vorschau (zeigt, was sich ändern würde)</label>
+  <div id="cf" style="display:none">
+    <label>Zum Bestätigen <code>WIEDERHERSTELLEN</code> eingeben <input name="confirm"></label>
+    <p class="warn small">Überschreibt Dateien auf dem Webserver. Tipp: vorher „Jetzt sichern“, dann lässt sich auch das rückgängig machen.</p>
+  </div>
+  <button>Starten</button>
+</form>
+</div>
+<script>
+function pick(p){ document.getElementById('rpath').value = p; document.getElementById('rf').scrollIntoView({behavior:'smooth'}); }
+</script>
+{% endblock %}

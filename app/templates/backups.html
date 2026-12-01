@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Lokale Sicherungen</h1>
+<p class="muted">Externe Ziele enthalten dieselben Verzeichnisse (nur fehlerfreie Läufe werden hochgeladen).</p>
+{% for b in backups %}
+<details class="backup" {% if loop.first %}open{% endif %}>
+<summary><b>{{ b.name|backup_time }}</b> <span class="st st-{{ b.status }}">{{ b.status }}</span>
+  · {{ b["items"]|length }} Dateien · {{ b.bytes|size }}
+  {% if b.app_version %}· Version {{ b.app_version }}{% endif %}
+  {% if b.schema_version %}· Schema {{ b.schema_version }}{% endif %}</summary>
+<table>
+<tr><th>Art</th><th>Inhalt</th><th>Größe</th><th></th></tr>
+{% for i in b["items"] %}
+<tr>
+  <td>{{ i.kind }}</td>
+  <td>{% if i.kind == "eeg_export" %}<b>{{ i.eeg_name }}</b>
+        <div class="muted small">{% for k, v in (i.counts or {}).items() %}{{ k }}: {{ v }}{% if not loop.last %} · {% endif %}{% endfor %}</div>
+      {% elif i.kind == "volume" %}{{ i.volume }}
+      {% elif i.kind == "database" %}pg_dump{% if i.stats %} – {{ i.stats.eegs }} EEGs, {{ i.stats.members }} Mitglieder, {{ i.stats.energy_readings }} Messwerte{% endif %}
+      {% else %}{{ i.file }}{% endif %}</td>
+  <td>{{ i.bytes|size }}</td>
+  <td><a href="/backups/{{ b.name }}/{{ i.file }}">Download</a>
+    {% if i.kind == "eeg_export" and instances %}
+    <details class="inline"><summary>Wiederherstellen…</summary>
+      <form method="post" action="/restore" class="restore">
+        <input type="hidden" name="backup_name" value="{{ b.name }}">
+        <input type="hidden" name="eeg_id" value="{{ i.eeg_id }}">
+        <label>Instanz <select name="instance">{% for n in instances %}<option>{{ n }}</option>{% endfor %}</select></label>
+        <label>Ziel-EEG-ID <input name="target_eeg_id" placeholder="leer = neu anlegen" size="38"></label>
+        <label>Zum Bestätigen <code>WIEDERHERSTELLEN</code> eingeben <input name="confirm" size="18"></label>
+        <p class="warn small">Überschreibt in der Ziel-EEG Mitglieder, Zählpunkte, Tarife, Abrechnungsläufe, Rechnungen,
+          Mehrfachteilnahmen und Messwerte mit dem Stand dieser Sicherung.</p>
+        <button>Wiederherstellen</button>
+      </form></details>
+    {% endif %}</td>
+</tr>
+{% endfor %}
+</table>
+</details>
+{% else %}
+<p class="muted">Noch keine Sicherungen.</p>
+{% endfor %}
+{% endblock %}

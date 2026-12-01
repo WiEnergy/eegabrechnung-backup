@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eegabrechnung · Backup &amp; Replikation</title>
+<link rel="stylesheet" href="/static/style.css">
+{% block head %}{% endblock %}
+</head>
+<body>
+<header>
+  <div class="brand">eegabrechnung <span>Backup &amp; Replikation</span></div>
+  <nav>
+    <a href="/">Übersicht</a>
+    <a href="/backups">Sicherungen</a>
+    <a href="/websites">Websites</a>
+    <a href="/config">Konfiguration</a>
+  </nav>
+  {% if running %}<div class="running">läuft: {{ running }}</div>{% endif %}
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

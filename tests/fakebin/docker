@@ -1,0 +1,14 @@
+#!/bin/sh
+# Fake-docker für Tests (host_access: local)
+case "$1" in
+  ps) echo "eegabrechnung-eegabrechnung-postgres-1" ;;
+  volume) printf 'eegabrechnung_eegabrechnung_invoice_data\neegabrechnung_eegabrechnung_document_data\neegabrechnung_eegabrechnung_postgres_data\n' ;;
+  exec)
+    case "$*" in
+      *pg_dump*) head -c 4096 /dev/urandom ;;
+      *psql*) echo "2|6|2|100|20261120120000" ;;
+      *) exit 1 ;;
+    esac ;;
+  run) printf 'fake volume content %s\n' "$*" | gzip ;;
+  *) exit 1 ;;
+esac

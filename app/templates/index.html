@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block head %}{% if running %}<meta http-equiv="refresh" content="10">{% endif %}{% endblock %}
+{% block content %}
+{% if msg %}<div class="note">{{ msg }}</div>{% endif %}
+{% if cfg_error %}<div class="alert">{{ cfg_error }}</div>{% endif %}
+{% if sched_error %}<div class="alert">Zeitplan: {{ sched_error }}</div>{% endif %}
+
+<section class="cards">
+  {% for kind, title, last in [("backup", "Backup", last_backup), ("replication", "Replikation", last_repl)] %}
+  <div class="card">
+    <h2>{{ title }}</h2>
+    {% if last %}
+      <p><span class="st st-{{ last.status }}">{{ last.status }}</span>
+         <a href="/runs/{{ last.id }}">#{{ last.id }}</a> · {{ last.started_at|localtime }}</p>
+      {% if kind == "backup" and last.summary %}
+        <p class="muted">{{ last.summary.eegs or 0 }} EEG-Exporte · {{ last.summary.bytes|size }}
+        {% for t, s in (last.summary.targets or {}).items() %} · {{ t }}: {{ s }}{% endfor %}</p>
+      {% elif kind == "replication" and last.summary %}
+        <p class="muted">{{ last.summary.ok or 0 }} ok · {{ last.summary.failed or 0 }} fehlgeschlagen</p>
+      {% endif %}
+    {% else %}<p class="muted">noch nie gelaufen</p>{% endif %}
+    <p class="muted">nächster Lauf: {{ next_runs.get(kind)|localtime if next_runs.get(kind) else "nicht geplant" }}</p>
+    <form method="post" action="/run/{{ kind }}"><button {% if running or not cfg %}disabled{% endif %}>Jetzt starten</button></form>
+  </div>
+  {% endfor %}
+  {% if cfg and cfg.websites.sites %}
+  <div class="card">
+    <h2>Websites</h2>
+    {% if last_web %}
+      <p><span class="st st-{{ last_web.status }}">{{ last_web.status }}</span>
+         <a href="/runs/{{ last_web.id }}">#{{ last_web.id }}</a> · {{ last_web.started_at|localtime }}</p>
+    {% else %}<p class="muted">noch nie gelaufen</p>{% endif %}
+    <p class="muted">{{ cfg.websites.sites|length }} Website(s) · nächster Lauf:
+      {{ next_runs.get("website")|localtime if next_runs.get("website") else "nicht geplant" }}</p>
+    <form method="post" action="/run/website"><button {% if running %}disabled{% endif %}>Jetzt sichern</button></form>
+    <p><a href="/websites">Stände ansehen &amp; wiederherstellen</a></p>
+  </div>
+  {% endif %}
+  <div class="card">
+    <h2>Verbindungen</h2>
+    <p class="muted">Instanzen, Host-Zugriff und Backup-Ziele prüfen.</p>
+    <form method="post" action="/test"><button {% if not cfg %}disabled{% endif %}>Verbindung testen</button></form>
+    {% if cfg and cfg.notifications.email %}
+    <form method="post" action="/test-mail"><button class="secondary">Test-Mail</button></form>{% endif %}
+  </div>
+</section>
+
+<h2>Standby-Zuordnung der EEGs</h2>
+{% if mappings %}
+<table>
+<tr><th>EEG</th><th>Quelle → Ziel</th><th>Standby-EEG</th><th>Zuletzt</th><th>Status</th><th></th></tr>
+{% for m in mappings %}
+<tr>
+  <td>{{ m.name }}<div class="id">{{ m.source_id }}</div></td>
+  <td>{{ m.source_instance }} → {{ m.target_instance }}</td>
+  <td class="id">{{ m.target_id }}</td>
+  <td>{{ m.last_replicated_at|localtime }}</td>
+  <td>{% if m.last_status %}<span class="st st-{{ m.last_status }}">{{ m.last_status }}</span>{% endif %}
+      <div class="muted small">{{ m.last_message or "" }}</div></td>
+  <td><form method="post" action="/mappings/delete" onsubmit="return confirm('Zuordnung entfernen? Beim nächsten Lauf wird neu zugeordnet bzw. angelegt.')">
+    <input type="hidden" name="source_instance" value="{{ m.source_instance }}">
+    <input type="hidden" name="target_instance" value="{{ m.target_instance }}">
+    <input type="hidden" name="source_id" value="{{ m.source_id }}">
+    <button class="link">entfernen</button></form></td>
+</tr>
+{% endfor %}
+</table>
+{% else %}<p class="muted">Noch keine – entsteht beim ersten Replikationslauf.</p>{% endif %}
+
+<h2>Letzte Läufe</h2>
+<table>
+<tr><th>#</th><th>Art</th><th>Auslöser</th><th>Start</th><th>Ende</th><th>Status</th></tr>
+{% for r in runs %}
+<tr>
+  <td><a href="/runs/{{ r.id }}">{{ r.id }}</a></td><td>{{ r.kind }}</td><td>{{ r.trigger }}</td>
+  <td>{{ r.started_at|localtime }}</td><td>{{ r.finished_at|localtime }}</td>
+  <td><span class="st st-{{ r.status }}">{{ r.status }}</span></td>
+</tr>
+{% endfor %}
+</table>
+{% endblock %}
