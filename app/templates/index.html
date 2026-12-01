@@ -23,6 +23,18 @@
     <form method="post" action="/run/{{ kind }}"><button {% if running or not cfg %}disabled{% endif %}>Jetzt starten</button></form>
   </div>
   {% endfor %}
+  {% if cfg and cfg.checks.enabled %}
+  <div class="card">
+    <h2>Prüfungen</h2>
+    {% if last_checks %}
+      {% set c = last_checks.summary.counts or {} %}
+      <p><span class="st st-{{ last_checks.status }}">{{ last_checks.status }}</span>
+        <a href="/checks">{{ c.fail or 0 }} Fehler · {{ c.warn or 0 }} Hinweise</a> · {{ last_checks.started_at|localtime }}</p>
+    {% else %}<p class="muted">noch nie gelaufen</p>{% endif %}
+    <p class="muted">nächster Lauf: {{ next_runs.get("checks")|localtime if next_runs.get("checks") else "nicht geplant" }}</p>
+    <form method="post" action="/checks/run"><button {% if running %}disabled{% endif %}>Jetzt prüfen</button></form>
+  </div>
+  {% endif %}
   {% if cfg and cfg.websites.sites %}
   <div class="card">
     <h2>Websites</h2>
@@ -45,7 +57,17 @@
   </div>
 </section>
 
-<h2>Standby-Zuordnung der EEGs</h2>
+{% if diagram %}
+<h2>So ist alles verbunden</h2>
+<div class="card diagram-card">{{ diagram|safe }}
+  <div class="legend small"><span><i style="background:#2f7d4f"></i>letzter Lauf in Ordnung</span>
+    <span><i style="background:#a86400"></i>mit Hinweisen</span><span><i style="background:#b3261e"></i>Fehler</span>
+    <span><i style="background:#8a948e"></i>noch nicht gelaufen</span><span><i class="off"></i>ausgeschaltet</span>
+    <span class="muted">· wird automatisch aus der <a href="/config">Konfiguration</a> erzeugt</span></div>
+</div>
+{% endif %}
+
+{% if mappings %}<h2>Standby-Zuordnung der EEGs</h2>{% endif %}
 {% if mappings %}
 <table>
 <tr><th>EEG</th><th>Quelle → Ziel</th><th>Standby-EEG</th><th>Zuletzt</th><th>Status</th><th></th></tr>
@@ -65,7 +87,7 @@
 </tr>
 {% endfor %}
 </table>
-{% else %}<p class="muted">Noch keine – entsteht beim ersten Replikationslauf.</p>{% endif %}
+{% endif %}
 
 <h2>Letzte Läufe</h2>
 <table>

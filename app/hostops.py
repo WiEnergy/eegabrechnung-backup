@@ -106,3 +106,25 @@ def same_filesystem_warning(inst: InstanceConfig) -> str | None:
     except OSError:
         return None
     return None
+
+
+def host_health(inst: InstanceConfig) -> dict:
+    """Zustand der Container und Speicherplatz auf dem eegabrechnung-Host."""
+    ops = HostOps(inst)
+    d = ops.docker
+    out = ops.x.run(
+        f"{d} ps -a --filter label=com.docker.compose.project={q(ops.c.project_name)} "
+        "--format '{{.Names}}|{{.State}}|{{.Status}}'", check=False)
+    containers = []
+    for line in out.splitlines():
+        parts = line.strip().split("|")
+        if len(parts) == 3:
+            containers.append({"name": parts[0], "state": parts[1], "status": parts[2]})
+    root = ops.x.run(f"{d} info -f '{{{{.DockerRootDir}}}}'", check=False).strip() or "/var/lib/docker"
+    disks = []
+    for path in dict.fromkeys([ops.c.dir, root]):
+        line = ops.x.run(f"df -P {q(path)} | tail -1", check=False).split()
+        if len(line) >= 6 and line[4].endswith("%"):
+            disks.append({"path": path, "mount": line[5], "used_percent": int(line[4][:-1]),
+                          "free_gb": round(int(line[3]) / 1048576, 1)})
+    return {"containers": containers, "disks": disks}

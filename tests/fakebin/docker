@@ -1,7 +1,12 @@
 #!/bin/sh
 # Fake-docker für Tests (host_access: local)
 case "$1" in
-  ps) echo "eegabrechnung-eegabrechnung-postgres-1" ;;
+  ps)
+    case "$*" in
+      *" -a "*) printf 'eegabrechnung-eegabrechnung-postgres-1|running|Up 3 days\neegabrechnung-eegabrechnung-api-1|running|Up 3 days\neegabrechnung-eegabrechnung-web-1|running|Up 3 days\n' ;;
+      *) echo "eegabrechnung-eegabrechnung-postgres-1" ;;
+    esac ;;
+  info) echo "/" ;;
   volume) printf 'eegabrechnung_eegabrechnung_invoice_data\neegabrechnung_eegabrechnung_document_data\neegabrechnung_eegabrechnung_postgres_data\n' ;;
   exec)
     case "$*" in

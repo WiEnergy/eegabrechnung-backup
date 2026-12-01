@@ -31,6 +31,14 @@ CREATE TABLE IF NOT EXISTS run_logs (
   msg TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS run_logs_run ON run_logs(run_id);
+CREATE TABLE IF NOT EXISTS eda_requests (
+  zaehlpunkt TEXT NOT NULL,
+  eeg_id TEXT NOT NULL,
+  date_from TEXT NOT NULL,
+  date_to TEXT NOT NULL,
+  requested_at TEXT NOT NULL,
+  result TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS eeg_map (
   source_instance TEXT NOT NULL,
   target_instance TEXT NOT NULL,
@@ -186,3 +194,24 @@ def record_replication(src_inst: str, tgt_inst: str, source_id: str, status: str
 def list_mappings() -> list[dict]:
     with db() as con:
         return [dict(r) for r in con.execute("SELECT * FROM eeg_map ORDER BY name")]
+
+
+# ------------------------------------------------------------------ EDA-Anforderungen
+
+def last_eda_request(zaehlpunkt: str) -> Optional[str]:
+    with db() as con:
+        r = con.execute("SELECT max(requested_at) m FROM eda_requests WHERE zaehlpunkt=? AND result='ok'",
+                        (zaehlpunkt,)).fetchone()
+    return r["m"] if r else None
+
+
+def record_eda_request(zaehlpunkt: str, eeg_id: str, date_from: str, date_to: str, result: str):
+    with db() as con:
+        con.execute("INSERT INTO eda_requests VALUES (?,?,?,?,?,?)",
+                    (zaehlpunkt, eeg_id, date_from, date_to, now(), result))
+
+
+def list_eda_requests(limit: int = 100) -> list[dict]:
+    with db() as con:
+        return [dict(r) for r in con.execute(
+            "SELECT * FROM eda_requests ORDER BY requested_at DESC LIMIT ?", (limit,))]

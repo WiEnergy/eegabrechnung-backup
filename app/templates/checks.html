@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block head %}{% if running %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block content %}
+{% if msg %}<div class="note">{{ msg }}</div>{% endif %}
+<div class="cfg-head">
+  <h1>Prüfungen &amp; Routineaufgaben</h1>
+  <form method="post" action="/checks/run"><button {% if running or not cfg %}disabled{% endif %}>Jetzt prüfen</button></form>
+</div>
+<p class="muted">
+  {% if last %}Letzte Prüfung #<a href="/runs/{{ last.id }}">{{ last.id }}</a> · {{ last.started_at|localtime }}
+    · <span class="st st-{{ last.status }}">{{ last.status }}</span>
+    {% set c = last.summary.counts or {} %}· {{ c.fail or 0 }} Fehler · {{ c.warn or 0 }} Hinweise · {{ c.ok or 0 }} in Ordnung
+  {% else %}Noch keine Prüfung gelaufen.{% endif %}
+  {% if next_run %} · nächste: {{ next_run|localtime }}{% endif %}
+</p>
+{% if last_action %}<div class="note">Letzte Aktion #<a href="/runs/{{ last_action.id }}">{{ last_action.id }}</a>
+  ({{ last_action.started_at|localtime }}): <span class="st st-{{ last_action.status }}">{{ last_action.status }}</span>
+  {% for f in last_action.summary.findings or [] if f.status in ("warn", "fail") or "angefordert" in f.title or "Entwurf" in f.title %}
+    <div class="small">{{ f.eeg ~ ": " if f.eeg }}{{ f.title }}{{ " – " ~ f.detail if f.detail }}</div>{% endfor %}
+  <div class="small muted">Die Liste unten stammt aus der letzten vollständigen Prüfung – „Jetzt prüfen“ aktualisiert sie.</div></div>{% endif %}
+
+{% if cfg %}
+<section class="card cfg">
+  <h2>Routineaufgaben</h2>
+  <div class="routine">
+    <div><b>EDA-Postfach abrufen</b><small>holt neue Nachrichten der Netzbetreiber sofort ab</small>
+      <span class="st {{ 'st-ok' if cfg.checks.auto_poll_eda else '' }}">{{ "automatisch" if cfg.checks.auto_poll_eda else "nur manuell" }}</span>
+      <form method="post" action="/checks/run"><input type="hidden" name="action" value="poll"><button class="secondary" {% if running %}disabled{% endif %}>Jetzt</button></form></div>
+    <div><b>Fehlende Messdaten anfordern</b><small>Lücken der letzten {{ cfg.checks.request_lookback_days }} Tage beim Netzbetreiber nachfordern (max. {{ cfg.checks.request_max_per_run }} je Lauf)</small>
+      <span class="st {{ 'st-ok' if cfg.checks.auto_request_missing else '' }}">{{ "automatisch" if cfg.checks.auto_request_missing else "nur manuell" }}</span>
+      <form method="post" action="/checks/run" onsubmit="return confirm('Fehlende Messdaten für alle Energiegemeinschaften beim Netzbetreiber anfordern?')"><input type="hidden" name="action" value="request_missing"><button class="secondary" {% if running %}disabled{% endif %}>Jetzt für alle</button></form></div>
+    <div><b>Abrechnungsentwurf der Vorperiode</b><small>wenn die Daten vollständig sind und noch kein Lauf existiert</small>
+      <span class="st {{ 'st-ok' if cfg.checks.auto_billing_draft else '' }}">{{ "automatisch" if cfg.checks.auto_billing_draft else "nur manuell" }}</span>
+      <span class="muted small">je Gemeinschaft unten</span></div>
+  </div>
+  <p class="small muted">Automatik und Schwellenwerte unter <a href="/config#checks">Konfiguration › Prüfungen</a>.</p>
+</section>
+{% endif %}
+
+{% for eeg, items in groups.items() %}
+<section class="card cfg">
+  <h2>{{ eeg or "Instanz &amp; Appliance"|safe }}</h2>
+  <table class="checks">
+  {% for f in items %}
+    <tr class="ck-{{ f.status }}">
+      <td class="ico">{{ {"ok": "✓", "info": "i", "warn": "!", "fail": "✗"}[f.status] }}</td>
+      <td><b>{{ f.title }}</b>{% if f.detail %}<div class="muted small">{{ f.detail }}</div>{% endif %}</td>
+      <td class="act">{% if f.action and cfg %}
+        <form method="post" action="/checks/run" onsubmit="return confirm({{ ('Abrechnungsentwurf für ' ~ eeg ~ ' in eegabrechnung anlegen?') if f.action.action == 'billing_draft' else ('Fehlende Messdaten für ' ~ eeg ~ ' beim Netzbetreiber anfordern?') | tojson }})">
+          <input type="hidden" name="action" value="{{ f.action.action }}"><input type="hidden" name="eeg_id" value="{{ f.eeg_id }}">
+          <button class="secondary" {% if running %}disabled{% endif %}>{{ f.action.label }}</button></form>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </table>
+</section>
+{% endfor %}
+
+{% if requests %}
+<h2>Zuletzt angeforderte Messdaten</h2>
+<table>
+<tr><th>Zeitpunkt</th><th>Zählpunkt</th><th>Zeitraum</th><th>Ergebnis</th></tr>
+{% for r in requests %}<tr><td>{{ r.requested_at|localtime }}</td><td class="id">{{ r.zaehlpunkt }}</td>
+<td>{{ r.date_from }} – {{ r.date_to }}</td><td>{{ "gesendet" if r.result == "ok" else "Fehler " ~ r.result }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+{% endblock %}

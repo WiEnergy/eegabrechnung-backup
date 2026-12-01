@@ -307,13 +307,46 @@ class WebsitesConfig(_Base):
         raise KeyError(f"Website '{name}' nicht konfiguriert")
 
 
+class ChecksConfig(_Base):
+    """Prüfungen der eegabrechnung-Instanz und Routineaufgaben."""
+    enabled: bool = True
+    schedule: str = "30 6 * * *"
+    _sched = field_validator("schedule")(classmethod(lambda cls, v: _check_cron(v)))
+    instance: str = "primary"
+    eegs: EegSelection = Field(default_factory=EegSelection)
+    # Schwellen
+    eda_worker_max_age_hours: int = 3
+    readings_max_age_days: int = 3
+    issue_lookback_days: int = 30
+    disk_warn_percent: int = 85
+    backup_max_age_hours: int = 30
+    # Routineaufgaben
+    auto_poll_eda: bool = True              # vor den Prüfungen EDA-Postfach abrufen
+    auto_request_missing: bool = False      # fehlende Messdaten beim Netzbetreiber anfordern
+    request_lookback_days: int = 60
+    request_min_age_days: int = 3           # jüngere Lücken nicht anfordern (Daten kommen oft verzögert)
+    request_chunk_days: int = 7
+    request_max_per_run: int = 20
+    request_cooldown_days: int = 7          # denselben Zählpunkt nicht öfter anfordern
+    auto_billing_draft: bool = False        # Abrechnungsentwurf für die Vorperiode anlegen, wenn Daten vollständig
+
+
+class BrandingConfig(_Base):
+    name: str = "EEG WiEnergy"
+    email: str = "office@eeg-wienergy.at"
+    website: str = "https://eeg-wienergy.at"
+    copyright: str = "EEG WiEnergy"
+
+
 class AppConfig(_Base):
     timezone: str = "Europe/Vienna"
     instances: dict[str, InstanceConfig]
     backup: BackupConfig = Field(default_factory=BackupConfig)
     replication: ReplicationConfig = Field(default_factory=ReplicationConfig)
     websites: WebsitesConfig = Field(default_factory=WebsitesConfig)
+    checks: ChecksConfig = Field(default_factory=ChecksConfig)
     notifications: NotifyConfig = Field(default_factory=NotifyConfig)
+    branding: BrandingConfig = Field(default_factory=BrandingConfig)
 
     @model_validator(mode="after")
     def _check(self):
@@ -332,6 +365,8 @@ class AppConfig(_Base):
                 and s.api.url == t.api.url
             ):
                 raise ValueError("replication: Quelle und Ziel zeigen auf dieselbe Instanz")
+        if self.checks.enabled and self.checks.instance not in self.instances:
+            raise ValueError(f"checks.instance '{self.checks.instance}' ist keine Instanz")
         names = [t.name for t in self.backup.targets]
         if len(names) != len(set(names)):
             raise ValueError("Zielnamen müssen eindeutig sein")

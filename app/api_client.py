@@ -63,6 +63,21 @@ class EegApi:
         if not self.token:
             raise ApiError("Login-Antwort enthält kein Token")
 
+    def get(self, path: str, params: Optional[dict] = None):
+        """GET auf /api/v1/<path>; gibt (Status, JSON oder Text) zurück."""
+        r = self.client.get(f"{self.base}/{path.lstrip('/')}", headers=self._h, params=params)
+        try:
+            return r.status_code, r.json()
+        except Exception:
+            return r.status_code, r.text
+
+    def post(self, path: str, body: Optional[dict] = None):
+        r = self.client.post(f"{self.base}/{path.lstrip('/')}", headers=self._h, json=body or {})
+        try:
+            return r.status_code, r.json()
+        except Exception:
+            return r.status_code, r.text
+
     def list_eegs(self) -> list[dict]:
         r = self.client.get(f"{self.base}/eegs", headers=self._h)
         if r.status_code != 200:

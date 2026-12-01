@@ -86,3 +86,29 @@ def test_missing_secret_messages(monkeypatch):
     monkeypatch.setenv("TARGET_CLOUD_SECRET_KEY", "S3CR3T-qq")
     cfg = AppConfig.model_validate(cfg.model_dump())
     assert cfg.backup.targets[0].secret_access_key == "S3CR3T-qq" and "S3CR3T" not in str(cfg.model_dump())
+
+
+def test_diagram_from_config():
+    from app.config import AppConfig
+    from app.diagram import build_svg, describe_cron, status_from_runs
+    assert describe_cron("15 2 * * *") == "täglich 02:15" and describe_cron("0 */6 * * *") == "alle 6 h"
+    assert describe_cron("30 3 * * 0") == "So 03:30"
+    cfg = AppConfig.model_validate({
+        "instances": {"primary": {"label": "Prod", "api": {"email": "a@b"}, "tunnel": True, "host_access": "ssh",
+                                  "ssh": {"host": "host.docker.internal"}},
+                      "standby": {"label": "Reserve", "api": {"email": "a@b"}, "tunnel": True, "ssh": {"host": "s.lan"}}},
+        "backup": {"targets": [{"name": "nas", "type": "smb", "host": "n", "share": "b", "user": "u"},
+                               {"name": "cloud", "type": "s3", "bucket": "bk", "access_key_id": "k", "encrypt": True}]},
+        "replication": {"enabled": True},
+        "websites": {"enabled": True, "sites": [{"name": "web", "label": "eeg-wienergy.at", "host": "ftp.x", "user": "u"}]},
+        "notifications": {"healthcheck_url": "https://hc-ping.com/x"}})
+    runs = {"backup": {"status": "failed", "summary": {"targets": {"nas": "ok", "cloud": "failed"}}},
+            "replication": {"status": "ok", "summary": {"ok": 2, "failed": 0}}, "website": None, "checks": None}
+    st = status_from_runs(cfg, runs)
+    assert st["target:nas"] == "ok" and st["target:cloud"] == "failed" and st["app"] == "failed"
+    svg = build_svg(cfg, st)
+    for s in ("eegabrechnung · Prod", "dieser Rechner", "eegabrechnung · Reserve", "s.lan", "Speicherort · nas",
+              "Speicherort · cloud", "verschlüsselt", "Website · eeg-wienergy.at", "FTPS://ftp.x/", "Healthcheck hc-ping.com",
+              "Restore je EEG · alle 6 h"):
+        assert s in svg, s
+    assert svg.startswith("<svg") and svg.count("<path") >= 5

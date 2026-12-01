@@ -254,7 +254,8 @@ function render() {
 }
 function draw() {
   const b = S.backup || (S.backup = {}), r = S.replication || (S.replication = {}),
-        w = S.websites || (S.websites = { sites: [] }), n = S.notifications || (S.notifications = {});
+        w = S.websites || (S.websites = { sites: [] }), n = S.notifications || (S.notifications = {}),
+        c = S.checks || (S.checks = { enabled: true }), br = S.branding || (S.branding = {});
   if (!r.target) r.target = "standby";
   const email = n.email;
   $("form").innerHTML = `
@@ -305,7 +306,35 @@ function draw() {
     <button type="button" class="secondary" data-add="site">+ Website hinzufügen</button>` : ""}
   </section>
 
-  <section class="card cfg"><h2>6 · Benachrichtigung</h2><div class="grid">
+  <section class="card cfg" id="checks"><h2>6 · Prüfungen &amp; Routineaufgaben</h2>
+    ${toggle("eegabrechnung regelmäßig prüfen", ["checks", "enabled"], { big: true,
+       help: "EDA-Worker, EDA-Fehler, Aktualität und Vollständigkeit der Messdaten, Abrechnung der Vorperiode, Container und Speicherplatz" })}
+    ${c.enabled !== false ? `<div class="grid">
+      ${schedule("Wann?", ["checks", "schedule"])}
+      <div class="f wide"><span>Automatisch erledigen</span><div class="checks">
+        ${toggle("EDA-Postfach vor jeder Prüfung abrufen", ["checks", "auto_poll_eda"], { rr: false })}
+        ${toggle("fehlende Messdaten automatisch beim Netzbetreiber anfordern", ["checks", "auto_request_missing"], { rr: true,
+           help: "sendet echte EDA-Anforderungen (CR_REQ_PT) – jeder Zählpunkt höchstens einmal pro Sperrfrist" })}
+        ${toggle("Abrechnungsentwurf der Vorperiode anlegen, sobald die Daten vollständig sind", ["checks", "auto_billing_draft"], { rr: false,
+           help: "nur ein Entwurf – Finalisieren und Versand bleiben in eegabrechnung. Nicht bei Gemeinschaften mit eigener Auto-Abrechnung." })}
+      </div></div>
+      ${c.auto_request_missing ? `<div class="f wide"><span>Anforderung fehlender Daten</span><div class="ret">
+        ${num("Lücken der letzten … Tage", ["checks", "request_lookback_days"])}
+        ${num("erst ab … Tage alt", ["checks", "request_min_age_days"])}
+        ${num("Tage je Anforderung", ["checks", "request_chunk_days"])}
+        ${num("max. Anforderungen je Lauf", ["checks", "request_max_per_run"])}
+        ${num("Sperrfrist (Tage)", ["checks", "request_cooldown_days"])}</div></div>` : ""}
+      <details class="f wide adv"><summary>Schwellenwerte</summary><div class="ret">
+        ${num("EDA-Abruf max. Stunden alt", ["checks", "eda_worker_max_age_hours"])}
+        ${num("Messdaten max. Tage alt", ["checks", "readings_max_age_days"])}
+        ${num("Fehler der letzten … Tage", ["checks", "issue_lookback_days"])}
+        ${num("Platte warnen ab … %", ["checks", "disk_warn_percent"])}
+        ${num("Backup max. Stunden alt", ["checks", "backup_max_age_hours"])}</div></details>
+      ${lines("Energiegemeinschaften nicht prüfen", ["checks", "eegs", "exclude"], { ph: "Name oder ID, eine pro Zeile" })}
+    </div>` : ""}
+  </section>
+
+  <section class="card cfg"><h2>7 · Benachrichtigung</h2><div class="grid">
     ${radios("Wann benachrichtigen?", ["notifications", "send"], [["failure", "nur bei Problemen"], ["always", "nach jedem Lauf"], ["never", "nie"]], { def: "failure" })}
     <div class="f wide">${toggle("per E-Mail", ["notifications", "email"], { rr: true })}</div>
     ${email ? `
@@ -320,8 +349,13 @@ function draw() {
     ${text("Webhook (optional)", ["notifications", "webhook_url"], { wide: true })}
   </div></section>
 
-  <section class="card cfg"><h2>7 · Allgemein</h2><div class="grid">
+  <section class="card cfg"><h2>8 · Allgemein</h2><div class="grid">
+    ${text("Name der Energiegemeinschaft", ["branding", "name"], { help: "erscheint in Kopfzeile, Fußzeile und E-Mails" })}
+    ${text("Kontakt-E-Mail", ["branding", "email"])}
+    ${text("Website", ["branding", "website"])}
+    ${text("Copyright-Inhaber", ["branding", "copyright"])}
     ${select("Zeitzone", ["timezone"], [["Europe/Vienna", "Europe/Vienna"], ["Europe/Berlin", "Europe/Berlin"], ["Europe/Zurich", "Europe/Zurich"], ["UTC", "UTC"]])}
+    <div class="f wide"><small>Eigenes Logo: Dateien <code>logo.png</code> (ganzes Logo) und <code>icon.png</code> (Symbol, quadratisch) in das Datenverzeichnis (DATA_PATH) legen – sonst wird das WiEnergy-Logo verwendet.</small></div>
   </div></section>`;
 }
 

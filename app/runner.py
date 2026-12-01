@@ -14,6 +14,7 @@ from .jobs import JOB_LOCK
 from .jobs.backup import run_backup
 from .jobs.replicate import run_replication, run_restore
 from .jobs.website import run_website_backup, run_website_restore
+from .jobs.checks import run_checks
 from .notify import notify
 
 log = logging.getLogger("eegbackup")
@@ -47,11 +48,13 @@ def start(kind: str, trigger: str = "manual", **kw) -> bool:
         return False
     cfg = load_config()
     fn = {"backup": run_backup, "replication": run_replication, "restore": run_restore,
-          "website": run_website_backup, "website-restore": run_website_restore}[kind]
+          "website": run_website_backup, "website-restore": run_website_restore, "checks": run_checks}[kind]
     if kind == "restore":
         args = (kw["backup_name"], kw["eeg_id"], kw["instance"], kw.get("target_eeg_id"), kw.get("create", False))
     elif kind == "website":
         args = (kw.get("only"),)
+    elif kind == "checks":
+        args = ()
     elif kind == "website-restore":
         args = (kw["site"], kw["snap"], kw["path"], kw["target_site"], kw["mode"], kw["dry_run"])
     else:
@@ -59,6 +62,8 @@ def start(kind: str, trigger: str = "manual", **kw) -> bool:
     if kind == "website":  # trigger steht vor "only"
         args = (trigger, *args)
         kwargs = {}
+    elif kind == "checks":
+        kwargs = {"trigger": trigger, "action": kw.get("action"), "action_eeg": kw.get("action_eeg")}
     else:
         kwargs = {"trigger": trigger}
     threading.Thread(target=_execute, args=(kind, fn, cfg, *args), kwargs=kwargs,
@@ -69,7 +74,8 @@ def start(kind: str, trigger: str = "manual", **kw) -> bool:
 def run_sync(kind: str, trigger: str = "manual"):
     """Für die Kommandozeile: Job im Vordergrund ausführen."""
     cfg = load_config()
-    fn = {"backup": run_backup, "replication": run_replication, "website": run_website_backup}[kind]
+    fn = {"backup": run_backup, "replication": run_replication, "website": run_website_backup,
+          "checks": run_checks}[kind]
     return _execute(kind, fn, cfg, trigger=trigger)
 
 
@@ -97,6 +103,9 @@ class Scheduler:
             if cfg.replication.enabled:
                 self.s.add_job(_scheduled, CronTrigger.from_crontab(cfg.replication.schedule, timezone=cfg.timezone),
                                args=["replication"], id="replication", misfire_grace_time=3600, coalesce=True)
+            if cfg.checks.enabled:
+                self.s.add_job(_scheduled, CronTrigger.from_crontab(cfg.checks.schedule, timezone=cfg.timezone),
+                               args=["checks"], id="checks", misfire_grace_time=3600, coalesce=True)
             if cfg.websites.enabled and cfg.websites.sites:
                 self.s.add_job(_scheduled, CronTrigger.from_crontab(cfg.websites.schedule, timezone=cfg.timezone),
                                args=["website"], id="website", misfire_grace_time=3600, coalesce=True)
@@ -113,5 +122,6 @@ def _scheduled(kind: str):
     except Exception as e:
         log.error("geplanter %s: Konfiguration ungültig: %s", kind, e)
         return
-    fn = {"backup": run_backup, "replication": run_replication, "website": run_website_backup}[kind]
+    fn = {"backup": run_backup, "replication": run_replication, "website": run_website_backup,
+          "checks": run_checks}[kind]
     _execute(kind, fn, cfg, trigger="schedule")

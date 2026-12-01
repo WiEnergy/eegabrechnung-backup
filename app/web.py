@@ -112,9 +112,33 @@ app = FastAPI(title="eegabrechnung-backup", docs_url=None, redoc_url=None, lifes
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 
+REPO_URL = "https://github.com/WiEnergy/eegabrechnung-backup"
+
+
+def _branding():
+    from .config import BrandingConfig
+    try:
+        return load_config().branding
+    except Exception:
+        return BrandingConfig()
+
+
 def _render(request: Request, name: str, **ctx):
     ctx.setdefault("running", current_job())
+    ctx.setdefault("brand", _branding())
+    ctx.setdefault("year", datetime.now().year)
+    ctx.setdefault("repo_url", REPO_URL)
     return tpl.TemplateResponse(request, name, ctx)
+
+
+@app.get("/brand/{name}.png")
+def brand_image(name: str):
+    """Logo (logo.png), Symbol (icon.png) und Kopfzeilen-Bild (mark.png); eigene Dateien im Datenverzeichnis haben Vorrang."""
+    from .config import DATA_DIR
+    if name not in ("logo", "icon", "mark"):
+        raise HTTPException(404)
+    own = DATA_DIR / f"{name}.png"
+    return FileResponse(own if own.is_file() else HERE / f"static/brand/{name}.png", media_type="image/png")
 
 
 @app.get("/health")
@@ -132,8 +156,18 @@ def index(request: Request, _: str = Depends(auth), msg: str = ""):
         cfg_error = "Noch keine Konfiguration – bitte unter „Konfiguration“ anlegen."
     except Exception as e:
         cfg_error = f"Konfiguration ungültig: {e}"
+    diagram = None
+    if cfg:
+        from .diagram import build_svg, status_from_runs
+        try:
+            last = {k: state.last_run(k) for k in ("backup", "replication", "website", "checks")}
+            diagram = build_svg(cfg, status_from_runs(cfg, last))
+        except Exception as e:
+            logging.getLogger("eegbackup").exception("Übersicht nicht erzeugt")
+            diagram = None
     return _render(
-        request, "index.html", cfg=cfg, cfg_error=cfg_error, msg=msg,
+        request, "index.html", cfg=cfg, cfg_error=cfg_error, msg=msg, diagram=diagram,
+        last_checks=state.last_run("checks"),
         sched_error=scheduler.error if scheduler else None,
         next_runs=scheduler.next_runs() if scheduler else {},
         last_backup=state.last_run("backup"), last_repl=state.last_run("replication"),
@@ -415,3 +449,35 @@ def website_restore(site: str = Form(...), snap: str = Form(...), path: str = Fo
     _t.sleep(0.3)
     last = state.last_run("website-restore")
     return RedirectResponse(f"/runs/{last['id']}" if last else "/websites", 303)
+
+
+# ------------------------------------------------------------------ Prüfungen
+
+@app.get("/checks", response_class=HTMLResponse)
+def checks_page(request: Request, _: str = Depends(auth), msg: str = ""):
+    try:
+        cfg = load_config()
+    except Exception:
+        cfg = None
+    runs = state.list_runs(30, "checks")
+    # Ergebnisliste aus der letzten vollständigen Prüfung (Aktionen für eine einzelne EEG sind Teilläufe)
+    last = next((r for r in runs if not r["summary"].get("partial") and r["status"] != "running"), None)
+    last_action = runs[0] if runs and runs[0]["summary"].get("partial") and (not last or runs[0]["id"] > last["id"]) else None
+    groups: dict = {}
+    for f in (last or {}).get("summary", {}).get("findings", []) if last else []:
+        groups.setdefault(f.get("eeg") or "", []).append(f)
+    order = {"fail": 0, "warn": 1, "info": 2, "ok": 3}
+    for k in groups:
+        groups[k].sort(key=lambda x: order.get(x["status"], 9))
+    return _render(request, "checks.html", cfg=cfg, last=last, last_action=last_action, groups=groups, msg=msg,
+                   history=state.list_runs(10, "checks"), requests=state.list_eda_requests(30),
+                   next_run=(scheduler.next_runs().get("checks") if scheduler else None))
+
+
+@app.post("/checks/run")
+def checks_run(action: str = Form(""), eeg_id: str = Form(""), _: str = Depends(auth)):
+    if action and action not in ("poll", "request_missing", "billing_draft"):
+        raise HTTPException(400)
+    ok = start("checks", action=action or None, action_eeg=eeg_id or None)
+    return RedirectResponse("/checks?msg=" + ("Gestartet – Ergebnis erscheint in wenigen Sekunden" if ok
+                                              else "Es läuft bereits ein Job"), 303)

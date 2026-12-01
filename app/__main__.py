@@ -1,4 +1,4 @@
-"""Kommandozeile:  python -m app serve | backup | replicate | website | check-config"""
+"""Kommandozeile:  python -m app serve | backup | replicate | website | checks | check-config"""
 import logging
 import os
 import sys
@@ -12,9 +12,9 @@ def main():
         import uvicorn
         uvicorn.run("app.web:app", host="0.0.0.0", port=int(os.environ.get("PORT", "8080")),
                     proxy_headers=True, log_level="warning")
-    elif cmd in ("backup", "replicate", "website"):
+    elif cmd in ("backup", "replicate", "website", "checks"):
         from .runner import run_sync
-        run = run_sync({"backup": "backup", "replicate": "replication", "website": "website"}[cmd])
+        run = run_sync({"backup": "backup", "replicate": "replication", "website": "website", "checks": "checks"}[cmd])
         sys.exit(0 if run and run.status != "failed" else 1)
     elif cmd == "check-config":
         from .config import load_config

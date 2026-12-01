@@ -13,7 +13,7 @@ from .state import get_run
 
 log = logging.getLogger("eegbackup")
 KIND = {"backup": "Backup", "replication": "Replikation", "restore": "Restore",
-        "website": "Website-Sicherung", "website-restore": "Website-Wiederherstellung"}
+        "website": "Website-Sicherung", "website-restore": "Website-Wiederherstellung", "checks": "Prüfung"}
 
 
 def notify(cfg: AppConfig, run_id: int, public_url: str = "") -> None:
@@ -22,7 +22,7 @@ def notify(cfg: AppConfig, run_id: int, public_url: str = "") -> None:
     if not run:
         return
     ok = run["status"] in ("ok", "warning")
-    if n.healthcheck_url and run["kind"] in ("backup", "replication", "website"):
+    if n.healthcheck_url and run["kind"] in ("backup", "replication", "website", "checks"):
         url = n.healthcheck_url.rstrip("/") + ("" if ok else "/fail")
         try:
             httpx.post(url, content=_text(run, public_url)[:10000], timeout=15)
@@ -30,7 +30,7 @@ def notify(cfg: AppConfig, run_id: int, public_url: str = "") -> None:
             log.warning("Healthcheck-Ping fehlgeschlagen: %s", e)
     if n.send == "never" or (n.send == "failure" and run["status"] == "ok"):
         return
-    subject = f"[eegabrechnung-backup] {KIND.get(run['kind'], run['kind'])} #{run['id']}: {run['status'].upper()}"
+    subject = f"[{cfg.branding.name}] {KIND.get(run['kind'], run['kind'])} #{run['id']}: {run['status'].upper()}"
     body = _text(run, public_url)
     if n.webhook_url:
         try:

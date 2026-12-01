@@ -6,6 +6,8 @@ Eigenständige Docker-Appliance für [eegabrechnung](https://github.com/lutzerb/
 - **Ziele**: lokal plus beliebig viele externe Ziele – SFTP/SSH, SMB/NAS, S3-kompatibel, lokal gemountete Laufwerke –, optional clientseitig verschlüsselt, mit Aufbewahrung nach Tag/Woche/Monat/Jahr.
 - **Replikation**: jede EEG wird regelmäßig per Export → Restore in eine Standby-Abrechnungsinstanz übertragen und danach gegengeprüft.
 - **Websites**: Webspace der Energiegemeinschaften beim Provider per FTP, FTPS oder SFTP sichern; einzelne Dateien, Verzeichnisse oder die ganze Website aus jedem Stand zurückspielen.
+- **Prüfungen & Routineaufgaben**: regelmäßige Kontrolle der eegabrechnung-Instanz (EDA-Worker, EDA-Fehler, Aktualität und Vollständigkeit der Messdaten, Abrechnung der Vorperiode, Container, Speicherplatz) und Auslösen von Routineaufgaben (EDA-Postfach abrufen, fehlende Messdaten anfordern, Abrechnungsentwurf anlegen).
+- **Übersichtszeichnung**: wird automatisch aus der Konfiguration erzeugt und zeigt, wer mit wem spricht und wohin gesichert wird – eingefärbt nach dem letzten Ergebnis.
 - **Weboberfläche**: Status, Verlauf mit Protokoll, „Jetzt starten“, Verbindungstest, Download einzelner Sicherungen, Wiederherstellen einzelner EEGs, Konfiguration.
 - **Benachrichtigung** per E-Mail, Webhook und Healthcheck-Ping (z. B. healthchecks.io).
 
@@ -195,12 +197,40 @@ Tipp: vor einer Wiederherstellung „Jetzt sichern“ – dann lässt sich auch 
 
 Grenzen: Gesichert werden die **Dateien** im Webspace. Eine Datenbank der Website (z. B. MySQL bei WordPress) ist per FTP nicht erreichbar – dafür die Datensicherung des Providers nutzen oder einen regelmäßigen Datenbank-Export in den Webspace legen lassen, dann wird er mitgesichert. Inhalte eines Homepage-Baukastens, die nicht als Dateien im Webspace liegen, sind ebenfalls nicht erfasst. FTP ohne Verschlüsselung überträgt das Passwort im Klartext – wenn der Provider es anbietet, `ftps` oder `sftp` verwenden. Benötigt wird rclone ab 1.63 (im Image enthalten); bei älteren Versionen wird jeder Stand vollständig neu geladen statt per Hardlink.
 
+## Prüfungen & Routineaufgaben
+
+Unter **Prüfungen** (Zeitplan in der Konfiguration, Standard täglich 06:30) kontrolliert die Appliance die eegabrechnung-Instanz über deren API und per SSH:
+
+| Prüfung | Hinweis, wenn … |
+|---|---|
+| eegabrechnung erreichbar | Anmeldung scheitert |
+| EDA-Worker | letzter Abruf älter als 3 h oder Fehler gemeldet |
+| EDA-Fehler / EDA-Prozesse | Nachrichten im Fehlerspeicher, Prozesse abgelehnt/fehlerhaft oder über der Frist |
+| Messdaten aktuell | letzte Messwerte älter als 3 Tage |
+| Messdaten vollständig | Zählpunkte mit Lücken in den letzten 60 Tagen |
+| Abrechnung der Vorperiode | je nach Abrechnungszeitraum der Gemeinschaft (Monat, Quartal, …): *erledigt*, *möglich* (Daten vollständig, noch kein Lauf) oder *noch nicht möglich* (Lücken) |
+| Container, Speicherplatz | ein Container läuft nicht, Platte über 85 % |
+| Backup, Replikation, Standby | letzter Lauf fehlgeschlagen oder zu alt, Standby nicht erreichbar |
+
+Routineaufgaben – jede einzeln automatisch oder nur per Knopf:
+
+- **EDA-Postfach abrufen** (Standard: automatisch vor jeder Prüfung).
+- **Fehlende Messdaten anfordern**: sendet für Lücken der letzten 60 Tage, die älter als 3 Tage sind, Anforderungen (CR_REQ_PT) an den Netzbetreiber – in 7-Tage-Abschnitten, höchstens 20 je Lauf, jeden Zählpunkt höchstens einmal in 7 Tagen und nicht, wenn schon eine Anforderung läuft. Standard: nur manuell.
+- **Abrechnungsentwurf der Vorperiode**: legt in eegabrechnung einen Abrechnungslauf als *Entwurf* an, wenn die Daten vollständig sind und noch keiner existiert. Finalisieren und Versand bleiben in eegabrechnung. Bei Gemeinschaften mit eingeschalteter Auto-Abrechnung von eegabrechnung wird automatisch nichts angelegt. Standard: nur manuell.
+
+Hinweise und Fehler gehen wie bei den Backups per E-Mail/Webhook/Healthcheck hinaus.
+
+## Name, Logo, Copyright
+
+Kopfzeile, Fußzeile und E-Mail-Betreff zeigen Name, Kontakt-E-Mail, Website und Copyright aus **Konfiguration › Allgemein** (Standard: EEG WiEnergy). Eigene Bilder: `logo.png` (ganzes Logo), `icon.png` (quadratisches Symbol) und `mark.png` (Bild für die Kopfzeile) in das Datenverzeichnis legen.
+
 ## Kommandozeile
 
 ```bash
 docker compose exec eegabrechnung-backup python -m app backup
 docker compose exec eegabrechnung-backup python -m app replicate
 docker compose exec eegabrechnung-backup python -m app website
+docker compose exec eegabrechnung-backup python -m app checks
 docker compose exec eegabrechnung-backup python -m app check-config
 ```
 
@@ -215,7 +245,9 @@ Die Tests laufen gegen einen Nachbau der eegabrechnung-API (`tests/mock_eeg.py`,
 
 ## Lizenz
 
-Copyright (C) 2026 WiEnergy und Mitwirkende
+Copyright (C) 2026 EEG WiEnergy (office@eeg-wienergy.at) und Mitwirkende
+
+Das WiEnergy-Logo (`app/static/brand/`) ist Eigentum der EEG WiEnergy und nicht Teil der AGPL-Lizenz; wer die Software für eine andere Gemeinschaft nutzt, ersetzt es durch ein eigenes Logo.
 
 Dieses Programm ist freie Software: Sie können es unter den Bedingungen der
 [GNU Affero General Public License Version 3](LICENSE) weitergeben und/oder verändern.

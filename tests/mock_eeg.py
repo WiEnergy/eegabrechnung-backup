@@ -108,13 +108,82 @@ def make_app(email="backup@test", password="pw", restore_limit=256 << 20):
         app.state.calls.append(("restore", eid, restored))
         return {"restored": restored, "skipped": [s for s in SECTIONS if s not in inc]}
 
+    # ---- Prüfungen / Routineaufgaben -------------------------------------
+    app.state.worker = {"transport_mode": "MAIL", "last_poll_at": None, "last_error": ""}
+    app.state.ops = {}  # eid -> {"errors": [], "processes": [], "coverage": [], "missing": [], "runs": []}
+
+    def ops(eid):
+        return app.state.ops.setdefault(eid, {"errors": [], "processes": [], "coverage": [], "missing": [],
+                                              "runs": [], "gaps": []})
+
+    @app.get("/api/v1/eda/worker-status")
+    def worker(authorization: str = Header("")):
+        check(authorization)
+        return app.state.worker
+
+    @app.post("/api/v1/eegs/{eid}/eda/poll-now")
+    def poll(eid: str, authorization: str = Header("")):
+        check(authorization)
+        app.state.calls.append(("poll", eid))
+        app.state.worker["last_poll_at"] = datetime.now(timezone.utc).isoformat()
+        return {"status": "ok"}
+
+    @app.get("/api/v1/eegs/{eid}/eda/errors")
+    def eda_errors(eid: str, authorization: str = Header(""), limit: int = 50):
+        check(authorization)
+        return ops(eid)["errors"]
+
+    @app.get("/api/v1/eegs/{eid}/eda/processes")
+    def eda_procs(eid: str, authorization: str = Header("")):
+        check(authorization)
+        return ops(eid)["processes"]
+
+    @app.get("/api/v1/eegs/{eid}/gap-alerts")
+    def gap_alerts(eid: str, authorization: str = Header("")):
+        check(authorization)
+        return ops(eid)["gaps"]
+
+    @app.get("/api/v1/eegs/{eid}/readings/coverage")
+    def coverage(eid: str, year: int = 0, authorization: str = Header("")):
+        check(authorization)
+        return {"year": year, "days": [d for d in ops(eid)["coverage"] if d["date"].startswith(str(year))]}
+
+    @app.get("/api/v1/eegs/{eid}/eda/zaehlerstandsgang/fehlende-daten")
+    def missing(eid: str, authorization: str = Header("")):
+        check(authorization)
+        items = ops(eid)["missing"]
+        return {"items": items, "total_ranges": sum(len(i["missing_ranges"]) for i in items)}
+
+    @app.post("/api/v1/eegs/{eid}/eda/zaehlerstandsgang")
+    def request_pt(eid: str, body: dict, authorization: str = Header("")):
+        check(authorization)
+        if not app.state.eegs[eid]["eeg"].get("eda_marktpartner_id"):
+            return JSONResponse({"error": "EDA Marktpartner-ID muss in den EEG-Einstellungen konfiguriert sein"}, 400)
+        app.state.calls.append(("cr_req_pt", eid, body["zaehlpunkt"], body["date_from"], body["date_to"]))
+        return JSONResponse({"id": str(uuid.uuid4()), "status": "pending"}, 201)
+
+    @app.get("/api/v1/eegs/{eid}/billing/runs")
+    def runs(eid: str, authorization: str = Header("")):
+        check(authorization)
+        return ops(eid)["runs"]
+
+    @app.post("/api/v1/eegs/{eid}/billing/run")
+    def run_billing(eid: str, body: dict, authorization: str = Header("")):
+        check(authorization)
+        app.state.calls.append(("billing", eid, body))
+        run = {"id": str(uuid.uuid4()), "period_start": body["period_start"] + "T00:00:00+01:00",
+               "period_end": body["period_end"] + "T23:59:59+01:00", "status": "draft"}
+        ops(eid)["runs"].append(run)
+        return {"billing_run": run, "invoices_created": 3}
+
     return app
 
 
 def seed(app, name="EEG Test", members=3, readings=50, gid="RC100000000001"):
     eid = str(uuid.uuid4())
     eeg = {"id": eid, "name": name, "gemeinschaft_id": gid, "gemeinschaft_typ": "EEG",
-           "netzbetreiber": "Wiener Netze", "energy_price": 12.5, "auto_billing_enabled": True}
+           "netzbetreiber": "Wiener Netze", "energy_price": 12.5, "auto_billing_enabled": False,
+           "billing_period": "monthly", "eda_marktpartner_id": "RC100000"}
     mem = [{"id": str(uuid.uuid4()), "eeg_id": eid, "name1": f"Mitglied {i}", "iban": "AT00"} for i in range(members)]
     mps = [{"id": str(uuid.uuid4()), "eeg_id": eid, "member_id": m["id"], "zaehlpunkt": f"AT00{i:029d}"}
            for i, m in enumerate(mem)]

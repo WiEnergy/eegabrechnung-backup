@@ -2,7 +2,14 @@
 * { box-sizing:border-box; }
 body { margin:0; font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--fg); }
 header { display:flex; align-items:center; gap:2rem; padding:.8rem 1.5rem; background:#fff; border-bottom:1px solid var(--line); }
-.brand { font-weight:700; } .brand span { font-weight:400; color:var(--muted); }
+.brand { display:flex; align-items:center; gap:.7rem; text-decoration:none; color:var(--fg); }
+.brand img { height:42px; width:auto; }
+.brand span { display:flex; flex-direction:column; line-height:1.15; }
+.brand small { color:var(--muted); font-size:.78rem; }
+footer { max-width:1200px; margin:2rem auto 1.5rem; padding:1rem 1.5rem 0; border-top:1px solid var(--line); font-size:.82rem; display:flex; gap:1.2rem; align-items:center; }
+footer .flogo { height:72px; width:auto; }
+footer .ftext { display:flex; flex-direction:column; gap:.3rem; }
+footer a { color:var(--acc); }
 nav a { margin-right:1rem; color:var(--fg); text-decoration:none; } nav a:hover { color:var(--acc); }
 .running { margin-left:auto; background:#e7f3ea; color:var(--acc); padding:.2rem .7rem; border-radius:1rem; font-size:.85rem; }
 main { max-width:1200px; margin:1.5rem auto; padding:0 1.5rem; }
@@ -80,3 +87,21 @@ details.adv summary { cursor:pointer; color:var(--muted); font-size:.85rem; }
 .savebar { position:sticky; bottom:0; background:rgba(246,247,245,.95); padding:.8rem 0; border-top:1px solid var(--line); display:flex; gap:.6rem; align-items:center; }
 .savebar button { margin:0; }
 @media (max-width: 760px) { .grid { grid-template-columns:1fr; } .ret { grid-template-columns:repeat(2,1fr); } }
+/* ---- Prüfungen ---- */
+.routine { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:1rem; }
+.routine > div { border:1px solid var(--line); border-radius:8px; padding:.7rem .9rem; display:flex; flex-direction:column; gap:.35rem; align-items:flex-start; }
+.routine small { color:var(--muted); font-size:.8rem; }
+table.checks { border:0; } table.checks td { border-bottom:1px solid var(--line); }
+table.checks td.ico { width:2rem; text-align:center; font-weight:700; }
+table.checks td.act { text-align:right; width:1%; white-space:nowrap; }
+table.checks td.act button { margin:0; }
+.ck-ok td.ico { color:var(--acc); } .ck-info td.ico { color:#1f5fbf; } .ck-warn td.ico { color:var(--amber); } .ck-fail td.ico { color:var(--red); }
+.ck-fail { background:#fdf1f0; }
+@media (max-width: 900px) { .routine { grid-template-columns:1fr; } }
+/* ---- Übersichtszeichnung ---- */
+.diagram-card { padding:1rem; overflow-x:auto; }
+svg.diagram { width:100%; min-width:900px; height:auto; display:block; }
+.legend { display:flex; flex-wrap:wrap; gap:1rem; margin-top:.6rem; align-items:center; }
+.legend i { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:.35rem; vertical-align:-1px; }
+.legend i.off { border:1.5px dashed #a8b0ab; background:#fff; }
+.swhelp { display:block; margin:-.15rem 0 .35rem 3.1rem; }
