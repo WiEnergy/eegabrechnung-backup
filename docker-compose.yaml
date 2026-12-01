@@ -9,7 +9,7 @@ services:
     container_name: "${CONTAINER_NAME:-wienergy-eegabrechnung-backup}"
     restart: unless-stopped
     ports:
-      - "${BIND_ADDR:-127.0.0.1}:${UI_PORT:-9980}:9980"
+      - "${BIND_ADDR:-127.0.0.1}:${UI_PORT:-9980}:8080"
     environment:
       UI_USER: "${UI_USER:-admin}"
       UI_PASSWORD: "${UI_PASSWORD:?UI_PASSWORD in .env setzen}"
