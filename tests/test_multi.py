@@ -169,3 +169,50 @@ def test_diagram_containers():
     assert "traefik" not in svg
     # ohne Inventar: Hinweis
     assert "nächsten Prüfung" in build_svg(cfg, {}, {})
+
+
+def test_host_restore_database_volumes_container(tmp_path, monkeypatch):
+    """Wiederherstellung über die Weboberfläche: vorher Sicherheitskopie, eegabrechnung wird
+    angehalten und wieder gestartet, Datenbank wird umbenannt statt überschrieben."""
+    from app.jobs.backup import list_local, run_backup
+    from app.jobs.hostrestore import SAFETY_DIR, list_safety, run_host_restore
+    log = tmp_path / "docker.log"
+    monkeypatch.setenv("FAKE_DOCKER_LOG", str(log))
+    cfg = C.load_config()
+    b = run_backup(cfg)
+    name = b.summary["name"]
+    items = next(x for x in list_local() if x["name"] == name)["items"]
+    files = [i["file"] for i in items if i["source"] == "primary" and i["kind"] in
+             ("database", "volume", "app_config", "extra_volume", "extra_config", "extra_database")]
+    assert any(i["kind"] == "database" for i in items)
+    run = run_host_restore(cfg, name, files, "primary")
+    r = state.get_run(run.id)
+    msgs = [l["msg"] for l in r["logs"]]
+    assert r["status"] in ("ok", "warning"), [l for l in r["logs"] if l["level"] != "INFO"]
+    calls = log.read_text().splitlines()
+    i_stop = next(i for i, c in enumerate(calls) if c.startswith("stop ") and "api" in c)
+    i_rest = next(i for i, c in enumerate(calls) if "pg_restore" in c)
+    i_start = next(i for i, c in enumerate(calls) if c.startswith("start ") and "api" in c)
+    assert i_stop < i_rest < i_start
+    assert "app-eegabrechnung-postgres-1" not in calls[i_stop]
+    # Sicherheitskopie vor dem Einspielen, Datenbank umbenannt
+    i_safe = next(i for i, c in enumerate(calls) if "pg_dump " in c and "-Fc" in c and i > len(calls) - 60)
+    assert any("RENAME TO" in c for c in calls) and i_safe < i_rest
+    s = list_safety()[0]
+    assert s["backup"] == name and any(f["file"] == "eegabrechnung.dump" for f in s["files"])
+    assert any("extra/" in f["file"] for f in s["files"])
+    assert any("wieder gestartet" in m for m in msgs)
+    # Web: Seite mit Links, Bestätigung nötig
+    from fastapi.testclient import TestClient
+    import app.web as W
+    W.UI_PASSWORD = "x"
+    a = ("admin", "x")
+    with TestClient(W.app) as c:
+        page = c.get("/backups", auth=a).text
+        assert "Alles wiederherstellen" in page and "Container wiederherstellen" in page and "Sicherheitskopien" in page
+        resp = c.post("/restore/host", auth=a, data={"backup_name": name, "files": files[:1], "instance": "primary",
+                                                     "confirm": "nein"}, follow_redirects=False)
+        assert "abgebrochen" in resp.headers["location"]
+        f = s["files"][0]["file"]
+        assert c.get(f"/safety/{s['name']}/{f}", auth=a).status_code == 200
+        assert c.get(f"/safety/{s['name']}/..%2F..%2Fconfig.yaml", auth=a).status_code == 404

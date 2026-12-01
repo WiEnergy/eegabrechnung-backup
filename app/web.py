@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 
-from . import state
+from . import retention, state
 from .api_client import EegApi
 from .config import (ALL_SECTIONS, CONFIG_PATH, default_config, load_config, read_config_text,
                      save_config_dict, save_config_text)
@@ -338,13 +338,64 @@ def run_detail(request: Request, run_id: int, _: str = Depends(auth)):
 
 
 @app.get("/backups", response_class=HTMLResponse)
-def backups(request: Request, _: str = Depends(auth)):
+def backups(request: Request, msg: str = "", _: str = Depends(auth)):
+    from .jobs.hostrestore import LABELS, RESTORABLE, list_safety
     try:
         cfg = load_config()
         instances = list(cfg.instances)
+        host_instances = [k for k, i in cfg.instances.items() if i.host_access != "none"]
+        labels = {k: (i.label or k) for k, i in cfg.instances.items()}
     except Exception:
-        instances = []
-    return _render(request, "backups.html", backups=list_local(), instances=instances)
+        instances, host_instances, labels = [], [], {}
+    bl = list_local()
+    for b in bl:
+        b["groups"] = _backup_groups(b, labels)
+    kind_labels = {"eeg_export": "Gemeinschaft", **LABELS}
+    notes = {"database": "Die eegabrechnung wird kurz angehalten, die Datenbank aus der Sicherung eingespielt "
+                         "und die Anwendung wieder gestartet.",
+             "volume": "Ersetzt den Inhalt dieses Volumes/Verzeichnisses; die eegabrechnung wird dafür kurz angehalten.",
+             "app_config": "Schreibt .env, Compose-Dateien und Caddyfile zurück; wirksam nach 'docker compose up -d'.",
+             "extra_database": "Spielt den Datenbank-Dump in den laufenden Container ein.",
+             "extra_volume": "Ersetzt den Inhalt dieses Volumes; der Container wird dafür kurz angehalten.",
+             "extra_config": "Schreibt die Compose-Konfiguration des Projekts zurück."}
+    return _render(request, "backups.html", backups=bl, instances=instances, host_instances=host_instances,
+                   labels=labels, safety=list_safety(), kind_labels=kind_labels, restorable=RESTORABLE,
+                   item_notes=notes, msg=msg)
+
+
+def _backup_groups(b: dict, labels: dict) -> list[dict]:
+    """Gliedert eine Sicherung je Quelle: Gemeinschaften, eegabrechnung selbst, weitere Container."""
+    from .jobs.hostrestore import EEG_KINDS, EXTRA_KINDS
+    groups: dict = {}
+    for i in b["items"]:
+        src = i.get("source") or next(iter(b.get("sources") or {}), "")
+        name = labels.get(src, src) or "Quelle"
+        k = i["kind"]
+        if k == "eeg_export":
+            key, title = (src, "eeg"), f"Gemeinschaften · {name}"
+        elif k.startswith("extra_"):
+            key, title = (src, "c", i.get("container")), f"Container {i.get('container')} · {name}"
+        else:
+            key, title = (src, "app"), f"eegabrechnung · {name}"
+        g = groups.setdefault(key, {"title": title, "source": src, "items": [], "files": []})
+        g["items"].append(i)
+        if k in EEG_KINDS or k in EXTRA_KINDS:
+            g["files"].append(i["file"])
+    for key, g in groups.items():
+        if key[1] == "app":
+            g["button"] = "Alles wiederherstellen (Datenbank, Daten, Konfiguration)…"
+            g["note"] = ("Stellt die komplette eegabrechnung-Installation auf diesen Stand zurück. "
+                         "Die Anwendung wird währenddessen angehalten.")
+        elif key[1] == "c":
+            g["button"] = "Container wiederherstellen…"
+            g["note"] = ("Stellt Konfiguration, Datenbank und Daten dieses Containers wieder her. "
+                         "Der Container wird währenddessen angehalten.")
+        else:
+            g["files"] = []
+        if key[1] == "app" and len(g["files"]) < 2:
+            g["files"] = []  # einzelnes Element: Link in der Zeile genügt
+    order = {"app": 0, "eeg": 1, "c": 2}
+    return [groups[k] for k in sorted(groups, key=lambda k: (k[0], order[k[1]], k[2] if len(k) > 2 else ""))]
 
 
 @app.get("/backups/{name}/{path:path}")
@@ -365,6 +416,33 @@ def restore(backup_name: str = Form(...), eeg_id: str = Form(...), instance: str
     ok = start("restore", backup_name=backup_name, eeg_id=eeg_id, instance=instance,
                target_eeg_id=None if create else target_eeg_id.strip(), create=create)
     return RedirectResponse("/?msg=" + ("Restore gestartet" if ok else "Es läuft bereits ein Job"), 303)
+
+
+@app.post("/restore/host")
+def restore_host(backup_name: str = Form(...), files: list[str] = Form(...), instance: str = Form(...),
+                 confirm: str = Form(""), _: str = Depends(auth)):
+    if confirm.strip() != "WIEDERHERSTELLEN":
+        return RedirectResponse("/backups?msg=Wiederherstellung abgebrochen: Bestätigung fehlt", 303)
+    if not retention.parse(backup_name):
+        raise HTTPException(400)
+    ok = start("host-restore", backup_name=backup_name, files=files, instance=instance)
+    if not ok:
+        return RedirectResponse("/backups?msg=Es läuft bereits ein Job", 303)
+    import time
+    time.sleep(0.3)
+    last = state.last_run("host-restore")
+    return RedirectResponse(f"/runs/{last['id']}" if last else "/backups", 303)
+
+
+@app.get("/safety/{name}/{path:path}")
+def safety_download(name: str, path: str, _: str = Depends(auth)):
+    from .jobs.hostrestore import SAFETY_DIR
+    root = SAFETY_DIR.resolve()
+    base = (SAFETY_DIR / name).resolve()
+    f = (base / path).resolve()
+    if not base.is_relative_to(root) or base == root or not f.is_relative_to(base) or not f.is_file():
+        raise HTTPException(404)
+    return FileResponse(f, filename=f.name)
 
 
 @app.post("/mappings/delete")

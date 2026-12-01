@@ -11,7 +11,7 @@ Eigenständige Docker-Appliance für [eegabrechnung](https://github.com/lutzerb/
 - **Weitere Container**: zusätzliche Container auf dem Rechner (z. B. eine Prognose-App) werden erkannt und lassen sich per Haken mitsichern – Volumes, Compose-Konfiguration und Datenbank-Dump.
 - **Prüfungen & Routineaufgaben**: regelmäßige Kontrolle der eegabrechnung-Instanz (EDA-Worker, EDA-Fehler, Aktualität und Vollständigkeit der Messdaten, Abrechnung der Vorperiode, Container, Speicherplatz) und Auslösen von Routineaufgaben (EDA-Postfach abrufen, fehlende Messdaten anfordern, Abrechnungsentwurf anlegen).
 - **Übersichtszeichnung**: wird automatisch aus der Konfiguration erzeugt und zeigt, wer mit wem spricht und wohin gesichert wird – eingefärbt nach dem letzten Ergebnis.
-- **Weboberfläche**: Status, Verlauf mit Protokoll, „Jetzt starten“, Verbindungstest, Download einzelner Sicherungen, Wiederherstellen einzelner EEGs, Konfiguration.
+- **Weboberfläche**: Status, Verlauf mit Protokoll, „Jetzt starten“, Verbindungstest, Download einzelner Sicherungen, Wiederherstellen einzelner EEGs, der Datenbank, Daten, Konfiguration und weiterer Container (mit automatischer Sicherheitskopie vorher), Konfiguration.
 - **Benachrichtigung** per E-Mail, Webhook und Healthcheck-Ping (z. B. healthchecks.io).
 
 Die Appliance kann auf einem beliebigen Rechner laufen (eigener Host, NAS mit Docker, Standby-Rechner, VPS). Sie erreicht die eegabrechnung-Instanzen per SSH: Tunnel zur API (die nur auf `127.0.0.1:8101` lauscht) und `docker`-Befehle für Datenbank und Volumes.
@@ -155,9 +155,30 @@ Das Backup selbst hat keine Grenze (der Export wird gestreamt).
 
 ![Backup: lokale Sicherungen mit Inhalt, Download und Wiederherstellen](docs/screenshots/backup.png)
 
-**Einzelne EEG** (über die App): Backup → EEG → „Wiederherstellen…“, Instanz wählen, Ziel-EEG-ID angeben oder leer lassen (= neu anlegen), mit `WIEDERHERSTELLEN` bestätigen. Danach werden die Anzahlen gegengeprüft.
+Unter **Backup** ist jede Sicherung nach Quelle gegliedert: *eegabrechnung* (Datenbank, Daten, Konfiguration), *Gemeinschaften* und jeder *weitere Container*. Neben jeder Zeile steht „Wiederherstellen…“, bei eegabrechnung und bei jedem Container zusätzlich ein Link für alles zusammen. Ziel-Instanz wählen, mit `WIEDERHERSTELLEN` bestätigen – das Protokoll öffnet sich automatisch.
 
-**Ganze Installation** (z. B. neuer Server):
+![Wiederherstellen von Datenbank, Daten und Konfiguration](docs/screenshots/wiederherstellen.png)
+
+**Einzelne EEG** (über die App): Gemeinschaften → „Wiederherstellen…“, Instanz wählen, Ziel-EEG-ID angeben oder leer lassen (= neu anlegen). Danach werden die Anzahlen gegengeprüft.
+
+**Datenbank, Daten, Konfiguration, weitere Container** (direkt auf dem Rechner der Instanz, Host-Zugriff nötig):
+
+- **Vorher wird immer der aktuelle Stand gesichert** – unter *Backup → Sicherheitskopien vor Wiederherstellungen* zum Download (im Datenverzeichnis unter `vor-restore/`).
+- **Datenbanken werden nicht überschrieben.** Die vorhandene eegabrechnung-Datenbank wird in `<name>_vor_restore_<JJJJMMTT_HHMM>` umbenannt und bleibt im Postgres erhalten; danach wird eine neue, leere Datenbank angelegt und die Sicherung eingespielt. Schlägt das Einspielen fehl, wird automatisch zurückbenannt. Bei weiteren Postgres-Containern werden ebenso alle Datenbanken umbenannt; bei MySQL/MariaDB bleibt der Dump in den Sicherheitskopien.
+- Für Datenbank und Daten wird eegabrechnung (ohne Postgres) kurz angehalten und danach wieder gestartet; bei weiteren Containern der jeweilige Container.
+- Volumes und Verzeichnisse werden durch den gesicherten Stand ersetzt.
+- Konfiguration (`.env`, Compose-Dateien, Caddyfile) wird zurückgeschrieben und gilt nach `docker compose up -d` im Compose-Verzeichnis.
+- Die Ziel-Instanz ist wählbar – so lässt sich z. B. eine Sicherung auch auf dem Standby-Rechner einspielen.
+
+![Protokoll einer Wiederherstellung](docs/screenshots/wiederherstellung-protokoll.png)
+
+Alte Datenbank später entfernen, wenn alles passt:
+
+```bash
+docker exec -it <postgres-container> psql -U <user> -d template1 -c 'DROP DATABASE "eegabrechnung_vor_restore_20261201_2300"'
+```
+
+**Ganze Installation von Hand** (z. B. neuer Server ohne Appliance):
 
 ```bash
 # 1. Konfiguration auspacken (enthält .env!) und eegabrechnung in derselben Version auschecken

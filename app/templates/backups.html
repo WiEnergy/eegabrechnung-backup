@@ -1,24 +1,46 @@
 {% extends "base.html" %}
+{% macro host_restore(b, files, source, title, note) -%}
+<details class="inline"><summary>{{ title }}</summary>
+  <form method="post" action="/restore/host" class="restore">
+    <input type="hidden" name="backup_name" value="{{ b.name }}">
+    {% for f in files %}<input type="hidden" name="files" value="{{ f }}">{% endfor %}
+    <label>Auf Instanz <select name="instance">{% for n in host_instances %}<option value="{{ n }}" {% if n == source %}selected{% endif %}>{{ labels.get(n, n) }}</option>{% endfor %}</select></label>
+    <p class="small">{{ note }}</p>
+    <p class="small muted">Vorher wird automatisch der aktuelle Stand gesichert (unten unter „Sicherheitskopien“).
+      Eine vorhandene Datenbank wird nicht überschrieben, sondern umbenannt und bleibt erhalten.</p>
+    <label>Zum Bestätigen <code>WIEDERHERSTELLEN</code> eingeben <input name="confirm" size="18" autocomplete="off"></label>
+    <button>Wiederherstellen</button>
+  </form></details>
+{%- endmacro %}
 {% block content %}
 <div class="cfg-head"><h1>Backup</h1>
   <form method="post" action="/run/backup"><button {% if running %}disabled{% endif %}>Jetzt sichern</button></form></div>
+{% if msg %}<div class="note">{{ msg }}</div>{% endif %}
 <h2>Lokale Sicherungen</h2>
-<p class="muted">Externe Ziele enthalten dieselben Verzeichnisse (nur fehlerfreie Läufe werden hochgeladen).</p>
+<p class="muted">Externe Ziele enthalten dieselben Verzeichnisse (nur fehlerfreie Läufe werden hochgeladen).
+  Gemeinschaften werden über die eegabrechnung-Schnittstelle wiederhergestellt, Datenbank, Daten, Konfiguration
+  und weitere Container direkt auf dem Rechner der Instanz.</p>
 {% for b in backups %}
 <details class="backup" {% if loop.first %}open{% endif %}>
 <summary><b>{{ b.name|backup_time }}</b> <span class="st st-{{ b.status }}">{{ b.status }}</span>
   · {{ b["items"]|length }} Dateien · {{ b.bytes|size }}
   {% if b.app_version %}· Version {{ b.app_version }}{% endif %}
   {% if b.schema_version %}· Schema {{ b.schema_version }}{% endif %}</summary>
+{% for g in b.groups %}
+<div class="rgroup">
+  <div class="rgroup-head"><b>{{ g.title }}</b>
+    {% if g.files and g.source in host_instances %}{{ host_restore(b, g.files, g.source, g.button, g.note) }}{% endif %}</div>
 <table>
 <tr><th>Art</th><th>Inhalt</th><th>Größe</th><th></th></tr>
-{% for i in b["items"] %}
+{% for i in g["items"] %}
 <tr>
-  <td>{{ i.kind }}</td>
+  <td>{{ kind_labels.get(i.kind, i.kind) }}</td>
   <td>{% if i.kind == "eeg_export" %}<b>{{ i.eeg_name }}</b>
         <div class="muted small">{% for k, v in (i.counts or {}).items() %}{{ k }}: {{ v }}{% if not loop.last %} · {% endif %}{% endfor %}</div>
-      {% elif i.kind == "volume" %}{{ i.volume }}
+      {% elif i.kind in ("volume", "extra_volume") %}{{ i.volume }}{% if i.mount %} <span class="muted small">→ {{ i.mount }}</span>{% endif %}
       {% elif i.kind == "database" %}pg_dump{% if i.stats %} – {{ i.stats.eegs }} EEGs, {{ i.stats.members }} Mitglieder, {{ i.stats.energy_readings }} Messwerte{% endif %}
+      {% elif i.kind == "extra_database" %}{{ i.engine or "" }}-Dump
+      {% elif i.kind in ("app_config", "extra_config") %}{{ i.dir }}
       {% else %}{{ i.file }}{% endif %}</td>
   <td>{{ i.bytes|size }}</td>
   <td><a href="/backups/{{ b.name }}/{{ i.file }}">Download</a>
@@ -27,19 +49,37 @@
       <form method="post" action="/restore" class="restore">
         <input type="hidden" name="backup_name" value="{{ b.name }}">
         <input type="hidden" name="eeg_id" value="{{ i.eeg_id }}">
-        <label>Instanz <select name="instance">{% for n in instances %}<option>{{ n }}</option>{% endfor %}</select></label>
+        <label>Instanz <select name="instance">{% for n in instances %}<option value="{{ n }}">{{ labels.get(n, n) }}</option>{% endfor %}</select></label>
         <label>Ziel-EEG-ID <input name="target_eeg_id" placeholder="leer = neu anlegen" size="38"></label>
-        <label>Zum Bestätigen <code>WIEDERHERSTELLEN</code> eingeben <input name="confirm" size="18"></label>
+        <label>Zum Bestätigen <code>WIEDERHERSTELLEN</code> eingeben <input name="confirm" size="18" autocomplete="off"></label>
         <p class="warn small">Überschreibt in der Ziel-EEG Mitglieder, Zählpunkte, Tarife, Abrechnungsläufe, Rechnungen,
           Mehrfachteilnahmen und Messwerte mit dem Stand dieser Sicherung.</p>
         <button>Wiederherstellen</button>
       </form></details>
+    {% elif i.kind in restorable and host_instances %}
+      {{ host_restore(b, [i.file], i.source, "Wiederherstellen…", item_notes.get(i.kind, "")) }}
     {% endif %}</td>
 </tr>
 {% endfor %}
 </table>
+</div>
+{% endfor %}
 </details>
 {% else %}
 <p class="muted">Noch keine Sicherungen.</p>
+{% endfor %}
+
+<h2>Sicherheitskopien vor Wiederherstellungen</h2>
+<p class="muted">Stand unmittelbar vor jeder Wiederherstellung. Umbenannte Datenbanken (<code>…_vor_restore_…</code>)
+  bleiben zusätzlich im jeweiligen Postgres, bis sie von Hand gelöscht werden.</p>
+{% for s in safety %}
+<details class="backup"><summary><b>{{ s.name }}</b> · Instanz {{ labels.get(s.instance, s.instance) }}
+  {% if s.backup %}· aus Sicherung {{ s.backup|backup_time }}{% endif %}
+  {% if s.run %}· <a href="/runs/{{ s.run }}">Protokoll #{{ s.run }}</a>{% endif %}</summary>
+<table>{% for f in s.files %}<tr><td>{{ f.file }}</td><td>{{ f.bytes|size }}</td>
+  <td><a href="/safety/{{ s.name }}/{{ f.file }}">Download</a></td></tr>{% else %}<tr><td class="muted">keine Dateien</td></tr>{% endfor %}</table>
+</details>
+{% else %}
+<p class="muted">Noch keine.</p>
 {% endfor %}
 {% endblock %}

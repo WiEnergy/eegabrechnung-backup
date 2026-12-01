@@ -151,3 +151,6 @@ table.members td.ico { width:1.6rem; text-align:center; font-weight:700; }
 .citem small { display:block; color:var(--muted); font-size:.78rem; }
 .citem input { margin-top:.25rem; }
 ul.jobs { margin:.3rem 0; padding-left:1.2rem; }
+.rgroup { margin:.8rem 0 1.2rem; }
+.rgroup-head { display:flex; gap:1rem; align-items:baseline; flex-wrap:wrap; margin-bottom:.3rem; }
+.rgroup-head details.inline { font-weight:normal; }

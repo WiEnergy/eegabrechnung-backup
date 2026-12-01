@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block head %}{% if run.status == "running" %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
 {% block content %}
-<h1>{{ run.kind }} #{{ run.id }} <span class="st st-{{ run.status }}">{{ run.status }}</span></h1>
-<p class="muted">Auslöser: {{ run.trigger }} · Start {{ run.started_at|localtime }} · Ende {{ run.finished_at|localtime }}</p>
+<h1>{{ {"backup": "Backup", "replication": "Replikation", "website": "Website-Backup", "website-restore": "Website-Wiederherstellung", "restore": "Wiederherstellung (Gemeinschaft)", "host-restore": "Wiederherstellung", "checks": "Prüfung"}.get(run.kind, run.kind) }} #{{ run.id }} <span class="st st-{{ run.status }}">{{ run.status }}</span></h1>
+<p class="muted">Auslöser: {{ {"manual": "manuell", "schedule": "Zeitplan"}.get(run.trigger, run.trigger) }} · Start {{ run.started_at|localtime }} · Ende {{ run.finished_at|localtime }}</p>
 <table class="log">
 {% for l in run.logs %}
 <tr class="lv-{{ l.level }}"><td class="ts">{{ l.ts|localtime }}</td><td>{{ l.level }}</td><td><pre>{{ l.msg }}</pre></td></tr>

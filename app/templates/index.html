@@ -122,7 +122,7 @@
 {% for r in runs %}
 <tr>
   <td><a href="/runs/{{ r.id }}">{{ r.id }}</a></td>
-  <td>{{ {"backup": "Backup", "replication": "Replikation", "website": "Website-Backup", "website-restore": "Website-Wiederherstellung", "restore": "Wiederherstellung", "checks": "Prüfung"}.get(r.kind, r.kind) }}</td>
+  <td>{{ {"backup": "Backup", "replication": "Replikation", "website": "Website-Backup", "website-restore": "Website-Wiederherstellung", "restore": "Wiederherstellung", "host-restore": "Wiederherstellung", "checks": "Prüfung"}.get(r.kind, r.kind) }}</td>
   <td>{{ "geplant" if r.trigger == "schedule" else "manuell" }}</td>
   <td>{{ r.started_at|localtime }}</td><td>{{ r.finished_at|localtime }}</td>
   <td><span class="st st-{{ r.status }}">{{ r.status }}</span></td>

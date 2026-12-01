@@ -12,6 +12,7 @@ from apscheduler.triggers.cron import CronTrigger
 from .config import AppConfig, load_config
 from .jobs import JOB_LOCK
 from .jobs.backup import run_backup
+from .jobs.hostrestore import run_host_restore
 from .jobs.replicate import run_replication, run_restore
 from .jobs.website import run_website_backup, run_website_restore
 from .jobs.checks import run_checks
@@ -48,11 +49,14 @@ def start(kind: str, trigger: str = "manual", **kw) -> bool:
         return False
     cfg = load_config()
     fn = {"backup": run_backup, "replication": run_replication, "restore": run_restore,
-          "website": run_website_backup, "website-restore": run_website_restore, "checks": run_checks}[kind]
+          "website": run_website_backup, "website-restore": run_website_restore, "checks": run_checks,
+          "host-restore": run_host_restore}[kind]
     if kind == "restore":
         args = (kw["backup_name"], kw["eeg_id"], kw["instance"], kw.get("target_eeg_id"), kw.get("create", False))
     elif kind == "website":
         args = (kw.get("only"),)
+    elif kind == "host-restore":
+        args = (kw["backup_name"], kw["files"], kw["instance"])
     elif kind == "checks":
         args = ()
     elif kind == "website-restore":
@@ -76,7 +80,8 @@ def run_sync(kind: str, trigger: str = "manual"):
     """Für die Kommandozeile: Job im Vordergrund ausführen."""
     cfg = load_config()
     fn = {"backup": run_backup, "replication": run_replication, "website": run_website_backup,
-          "checks": run_checks}[kind]
+          "checks": run_checks,
+          "host-restore": run_host_restore}[kind]
     return _execute(kind, fn, cfg, trigger=trigger)
 
 
@@ -124,5 +129,6 @@ def _scheduled(kind: str):
         log.error("geplanter %s: Konfiguration ungültig: %s", kind, e)
         return
     fn = {"backup": run_backup, "replication": run_replication, "website": run_website_backup,
-          "checks": run_checks}[kind]
+          "checks": run_checks,
+          "host-restore": run_host_restore}[kind]
     _execute(kind, fn, cfg, trigger="schedule")

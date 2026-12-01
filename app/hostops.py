@@ -265,6 +265,115 @@ class HostOps:
         return files
 
 
+    # -------------------------------------------------------------- Wiederherstellung
+    def running_project_containers(self, keep_postgres: bool = True) -> list[str]:
+        out = self.x.run(f"{self.docker} ps --filter label={LABEL_PROJECT}={q(self.project)} "
+                         "--format '{{.Names}}'", check=False)
+        names = [n.strip() for n in out.splitlines() if n.strip()]
+        if keep_postgres:
+            names = [n for n in names if n != self.postgres_container()]
+        return names
+
+    def container_state(self, name: str) -> str | None:
+        """running/exited/… oder None, wenn es den Container nicht gibt."""
+        out = self.x.run(f"{self.docker} inspect --format '{{{{.State.Status}}}}' {q(name)}", check=False).strip()
+        return out or None
+
+    def stop(self, names: list[str]) -> None:
+        if names:
+            self.x.run(f"{self.docker} stop " + " ".join(q(n) for n in names), timeout=600)
+
+    def start(self, names: list[str]) -> None:
+        if names:
+            self.x.run(f"{self.docker} start " + " ".join(q(n) for n in names), timeout=600)
+
+    def restore_database(self, src: Path, stamp: str) -> dict:
+        """Spielt einen pg_dump in die eegabrechnung-Datenbank ein. Eine vorhandene Datenbank
+        wird nicht überschrieben, sondern vorher umbenannt (<db>_vor_restore_<zeit>) und bleibt
+        im Postgres erhalten. Schlägt das Einspielen fehl, wird sie zurückbenannt."""
+        pg = self.postgres_container()
+        db = self.x.run(f"{self.docker} exec {q(pg)} printenv POSTGRES_DB", check=False).strip() or "postgres"
+        keep = f"{db}_vor_restore_{stamp}"[:63]
+        script = (
+            'set -e; P="psql -U $POSTGRES_USER -d template1 -v ON_ERROR_STOP=1 -qAt"; '
+            'if [ "$($P -c "SELECT 1 FROM pg_database WHERE datname = \'$POSTGRES_DB\'")" = 1 ]; then '
+            '$P -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = \'$POSTGRES_DB\' '
+            'AND pid <> pg_backend_pid()" >/dev/null; '
+            f'$P -c "ALTER DATABASE \\"$POSTGRES_DB\\" RENAME TO \\"{keep}\\""; echo RENAMED; fi; '
+            '$P -c "CREATE DATABASE \\"$POSTGRES_DB\\" OWNER \\"$POSTGRES_USER\\""')
+        out = self.x.run(f"{self.docker} exec {q(pg)} sh -c {q(script)}")
+        renamed = "RENAMED" in out
+        inner = 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --role="$POSTGRES_USER" 2>&1; echo "__RC=$?"'
+        try:
+            res = self.x.run_from_file(f"{self.docker} exec -i {q(pg)} sh -c {q(inner)}", src)
+        except Exception:
+            res = "__RC=99"
+        rc = res.rsplit("__RC=", 1)[-1].strip() if "__RC=" in res else "?"
+        msgs = [l for l in res.rsplit("__RC=", 1)[0].splitlines() if l.strip()]
+        stats = self.database_stats()
+        if not stats:
+            # nichts Brauchbares eingespielt -> alten Zustand wiederherstellen
+            if renamed:
+                back = ('set -e; P="psql -U $POSTGRES_USER -d template1 -v ON_ERROR_STOP=1 -qAt"; '
+                        '$P -c "DROP DATABASE IF EXISTS \\"$POSTGRES_DB\\" WITH (FORCE)"; '
+                        f'$P -c "ALTER DATABASE \\"{keep}\\" RENAME TO \\"$POSTGRES_DB\\""')
+                self.x.run(f"{self.docker} exec {q(pg)} sh -c {q(back)}", check=False)
+            raise RemoteError("Einspielen fehlgeschlagen, vorherige Datenbank wieder aktiv: "
+                              + " | ".join(msgs[-5:]))
+        return {"db": db, "kept_as": keep if renamed else None, "rc": rc, "messages": msgs[-10:], "stats": stats}
+
+    def restore_volume(self, volume: str, src: Path) -> None:
+        """Ersetzt den Inhalt eines Volumes / Verzeichnisses durch das Archiv."""
+        import tarfile
+        with tarfile.open(src, "r:gz") as t:
+            names = [m.name for m in t.getmembers()[:5]]
+        single = names == ["v"]
+        inner = "tar xzf - -O v > /v" if single else "find /v -mindepth 1 -delete && tar xzf - -C /v"
+        self.x.run_from_file(f"{self.docker} run --rm -i --network none -v {q(volume)}:/v "
+                             f"--entrypoint sh {q(self.c.helper_image)} -c {q(inner)}", src)
+
+    def archive_dir_files(self, directory: str, names: list[str], dest: Path) -> int:
+        """Sichert die genannten Dateien eines Verzeichnisses (soweit vorhanden)."""
+        lst = " ".join(q(n) for n in names)
+        inner = (f"cd /c && L=''; for f in {lst}; do [ -e \"$f\" ] && L=\"$L $f\"; done; "
+                 "[ -n \"$L\" ] && tar czf - $L || tar czf - --files-from /dev/null")
+        return self.x.run_to_file(f"{self.docker} run --rm --network none -v {q(directory)}:/c:ro "
+                                  f"--entrypoint sh {q(self.c.helper_image)} -c {q(inner)}", dest)
+
+    def restore_dir_files(self, directory: str, src: Path) -> None:
+        """Entpackt ein Konfigurationsarchiv in ein Verzeichnis (nur die enthaltenen Dateien)."""
+        self.x.run_from_file(f"{self.docker} run --rm -i --network none -v {q(directory)}:/c "
+                             f"--entrypoint sh {q(self.c.helper_image)} -c 'tar xzf - -C /c'", src)
+
+    def dump_container_db(self, name: str, engine: str, dest: Path) -> int:
+        inner = {
+            "postgres": 'pg_dumpall -U "${POSTGRES_USER:-postgres}"',
+            "mysql": 'mysqldump --all-databases --single-transaction -uroot '
+                     '-p"${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"',
+        }[engine]
+        return self.x.run_to_file(f"{self.docker} exec {q(name)} sh -c {q(inner + ' | gzip')}", dest)
+
+    def restore_container_db(self, name: str, engine: str, src: Path, stamp: str) -> list[str]:
+        """Spielt einen Dump eines weiteren Datenbank-Containers ein. Postgres: vorhandene
+        Datenbanken werden vorher umbenannt (<name>_vor_restore_<zeit>)."""
+        kept = []
+        if engine == "postgres":
+            P = 'psql -U "${POSTGRES_USER:-postgres}" -d template1 -qAt'
+            out = self.x.run(f"{self.docker} exec {q(name)} sh -c " + q(
+                P + " -c \"SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'\""))
+            for dbn in [l.strip() for l in out.splitlines() if l.strip() and "|" not in l]:
+                keep = f"{dbn}_vor_restore_{stamp}"[:63]
+                sql = (f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{dbn}'; "
+                       f'ALTER DATABASE "{dbn}" RENAME TO "{keep}";')
+                self.x.run(f"{self.docker} exec {q(name)} sh -c " + q(P + " -c " + q(sql)))
+                kept.append(f"{dbn} → {keep}")
+            inner = 'gunzip | psql -U "${POSTGRES_USER:-postgres}" -d postgres -q 2>&1 | tail -5'
+        else:
+            inner = 'gunzip | mysql -uroot -p"${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}" 2>&1 | tail -5'
+        self.x.run_from_file(f"{self.docker} exec -i {q(name)} sh -c {q(inner)}", src)
+        return kept
+
+
 def _db_kind(image: str) -> str | None:
     i = image.lower().split("@")[0]
     base = i.rsplit("/", 1)[-1].split(":")[0]

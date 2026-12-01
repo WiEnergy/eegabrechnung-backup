@@ -13,7 +13,7 @@ from .state import get_run
 
 log = logging.getLogger("eegbackup")
 KIND = {"backup": "Backup", "replication": "Replikation", "restore": "Restore",
-        "website": "Website-Sicherung", "website-restore": "Website-Wiederherstellung", "checks": "Prüfung"}
+        "website": "Website-Sicherung", "website-restore": "Website-Wiederherstellung", "checks": "Prüfung", "host-restore": "Wiederherstellung (Datenbank/Container)"}
 
 
 def notify(cfg: AppConfig, run_id: int, public_url: str = "") -> None:

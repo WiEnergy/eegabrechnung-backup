@@ -1,8 +1,10 @@
 #!/bin/sh
+[ -n "$FAKE_DOCKER_LOG" ] && echo "$*" >> "$FAKE_DOCKER_LOG"
 # Fake-docker für Tests (host_access: local). Compose-Verzeichnis aus $FAKE_COMPOSE_DIR.
 case "$1" in
   ps)
     case "$*" in
+      *"--format {{.Names}}") printf 'app-eegabrechnung-postgres-1\napp-eegabrechnung-api-1\napp-eegabrechnung-web-1\n' ;;
       *" -aq"*) echo "c1 c2 c3 c4 c5" ;;
       *"{{.Names}}|{{.State}}|{{.Label"*)
                printf 'app-eegabrechnung-postgres-1|running|app|postgres:16-alpine\napp-eegabrechnung-api-1|running|app|x\napp-eegabrechnung-web-1|running|app|x\n'
@@ -19,6 +21,7 @@ case "$1" in
     esac ;;
   inspect)
     case "$*" in
+      *State.Status*) case "$*" in *gibtsnicht*) exit 1 ;; *) echo running ;; esac ;;
       *"len .Mounts"*) printf '/wienergy-prognose|2\n/prognose-db|1\n/portainer|2\n' ;;
       *--format*)
         printf '/app-eegabrechnung-postgres-1|bind|/srv/eegabrechnung/postgres|/var/lib/postgresql/data|true\n'
@@ -46,12 +49,18 @@ J
       *) echo "[]" ;;
     esac ;;
   info) echo "/" ;;
+  stop|start) shift; echo "$*" ;;
   exec)
     case "$*" in
+      *pg_restore*) cat >/dev/null; echo "__RC=0" ;;
+      *printenv*) echo eegabrechnung ;;
       *pg_dump*) head -c 4096 /dev/urandom ;;
       *psql*) echo "2|6|2|100|20261120120000" ;;
       *) exit 1 ;;
     esac ;;
-  run) printf 'fake volume content %s\n' "$*" | gzip ;;
+  run) case "$*" in
+         *"tar xzf"*) cat >/dev/null ;;
+         *) t=$(mktemp -d); printf 'fake volume content %s\n' "$*" > "$t/content"; tar czf - -C "$t" .; rm -rf "$t" ;;
+       esac ;;
   *) exit 1 ;;
 esac
