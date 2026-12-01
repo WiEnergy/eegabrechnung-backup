@@ -6,6 +6,7 @@ services:
   eegabrechnung-backup:
     build: .
     image: eegabrechnung-backup:local
+    container_name: "${CONTAINER_NAME:-wienergy-eegabrechnung-backup}"
     restart: unless-stopped
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${UI_PORT:-8090}:8080"
