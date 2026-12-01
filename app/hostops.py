@@ -53,7 +53,7 @@ class HostOps:
                 f"eegabrechnung nicht eindeutig gefunden (Container mit Service {self.c.postgres_service}): "
                 f"{[r['postgres'] for r in rows] or 'keiner läuft'} – unter Erweitert das Compose-Projekt angeben")
         d = rows[0]
-        if self.c.dir:          # ausdrücklich angegebenes Verzeichnis hat Vorrang
+        if not d["dir"]:  # Docker-Angabe gilt, eingetragenes Verzeichnis nur als Ersatz
             d["dir"] = self.c.dir
         if not d["dir"]:
             raise RemoteError("Compose-Verzeichnis nicht erkennbar – bitte das Verzeichnis von eegabrechnung angeben")
