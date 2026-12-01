@@ -271,7 +271,8 @@ def index(request: Request, _: str = Depends(auth), msg: str = ""):
         from .diagram import build_svg, status_from_runs
         try:
             last = {k: state.last_run(k) for k in ("backup", "replication", "website", "checks")}
-            diagram = build_svg(cfg, status_from_runs(cfg, last))
+            from . import inventory
+            diagram = build_svg(cfg, status_from_runs(cfg, last), inventory.load())
         except Exception:
             logging.getLogger("eegbackup").exception("Übersicht nicht erzeugt")
         info = _overview_info(cfg)
@@ -696,6 +697,14 @@ async def config_discover(request: Request, _: str = Depends(auth)):
     try:
         ops = HostOps(inst)
         d = ops.discover()
+        key = body.get("key")
+        if key:
+            try:
+                from . import inventory
+                from .hostops import host_health
+                inventory.save(key, host_health(inst))
+            except Exception:
+                pass
         return {"ok": True, "eegabrechnung": d, "version": ops.app_version(), "containers": ops.list_containers()}
     except Exception as e:
         return JSONResponse({"ok": False, "error": str(e)}, 400)

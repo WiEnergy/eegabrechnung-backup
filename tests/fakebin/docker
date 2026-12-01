@@ -4,13 +4,16 @@ case "$1" in
   ps)
     case "$*" in
       *" -aq"*) echo "c1 c2 c3 c4 c5" ;;
+      *"{{.Names}}|{{.State}}|{{.Label"*)
+               printf 'app-eegabrechnung-postgres-1|running|app|postgres:16-alpine\napp-eegabrechnung-api-1|running|app|x\napp-eegabrechnung-web-1|running|app|x\n'
+               printf 'wienergy-prognose|running|wienergy-prognose|wienergy-prognose:latest\nprognose-db|exited|wienergy-prognose|postgres:16\nportainer|running||portainer/portainer-ce:lts\n' ;;
       *Image*) printf 'app-eegabrechnung-postgres-1|postgres:16-alpine|running|Up 3 days|app|eegabrechnung-postgres\n'
                printf 'app-eegabrechnung-api-1|app-eegabrechnung-api|running|Up 3 days|app|eegabrechnung-api\n'
                printf 'wienergy-prognose|wienergy-prognose:latest|running|Up 2 days|wienergy-prognose|prognose\n'
                printf 'prognose-db|postgres:16|running|Up 2 days|wienergy-prognose|db\n'
                printf 'portainer|portainer/portainer-ce:lts|running|Up 3 days||\n'
                printf 'wienergy-eegabrechnung-backup|eegabrechnung-backup:local|running|Up 5 minutes|eegabrechnung-backup|eegabrechnung-backup\n' ;;
-      *" -a "*) printf 'app-eegabrechnung-postgres-1|running|Up 3 days\napp-eegabrechnung-api-1|running|Up 3 days\napp-eegabrechnung-web-1|running|Up 3 days\nwienergy-prognose|running|Up 2 days\nprognose-db|running|Up 2 days\n' ;;
+      *" -a "*) printf 'app-eegabrechnung-postgres-1|running|Up 3 days\napp-eegabrechnung-api-1|running|Up 3 days\napp-eegabrechnung-web-1|running|Up 3 days\n' ;;
       *com.docker.compose.service=eegabrechnung-postgres*) echo "app|${FAKE_COMPOSE_DIR}|app-eegabrechnung-postgres-1" ;;
       *) exit 1 ;;
     esac ;;

@@ -301,13 +301,20 @@ def host_health(inst: InstanceConfig) -> dict:
         parts = line.strip().split("|")
         if len(parts) == 3:
             containers.append({"name": parts[0], "state": parts[1], "status": parts[2]})
-    extra = {}
-    if inst.compose.extra_containers:
-        out2 = ops.x.run(f"{d} ps -a --format '{{{{.Names}}}}|{{{{.State}}}}'", check=False)
-        for line in out2.splitlines():
-            n, _, stt = line.strip().partition("|")
-            if n in inst.compose.extra_containers:
-                extra[n] = stt.split("|")[0]
+    # alle übrigen Container auf dem Rechner (für Übersicht und Zusatz-Container)
+    others = []
+    fmt = '{{.Names}}|{{.State}}|{{.Label "%s"}}|{{.Image}}' % LABEL_PROJECT
+    for line in ops.x.run(f"{d} ps -a --format {q(fmt)}", check=False).splitlines():
+        p = line.strip().split("|")
+        if len(p) < 2 or not p[0]:
+            continue
+        name, stt = p[0], p[1]
+        proj = p[2] if len(p) > 2 else ""
+        if proj == ops.project or any(c["name"] == name for c in containers):
+            continue
+        others.append({"name": name, "state": stt, "project": proj, "image": p[3] if len(p) > 3 else "",
+                       "backup": name in inst.compose.extra_containers})
+    extra = {o["name"]: o["state"] for o in others if o["backup"]}
     root = ops.x.run(f"{d} info -f '{{{{.DockerRootDir}}}}'", check=False).strip() or "/var/lib/docker"
     disks = []
     for path in dict.fromkeys([ops.compose_dir, root]):
@@ -315,4 +322,4 @@ def host_health(inst: InstanceConfig) -> dict:
         if len(line) >= 6 and line[4].endswith("%"):
             disks.append({"path": path, "mount": line[5], "used_percent": int(line[4][:-1]),
                           "free_gb": round(int(line[3]) / 1048576, 1)})
-    return {"containers": containers, "disks": disks, "project": ops.project, "extra": extra}
+    return {"containers": containers, "disks": disks, "project": ops.project, "extra": extra, "others": others}

@@ -420,6 +420,11 @@ def _host_checks(cfg: AppConfig, key: str, f: Findings):
         return
     try:
         h = host_health(inst)
+        try:
+            from .. import inventory
+            inventory.save(key, h)
+        except Exception:
+            pass
         bad = [c for c in h["containers"] if c["state"] != "running"
                and not c["name"].endswith(("-demo-reset-1", "-test-1"))]
         if not h["containers"]:

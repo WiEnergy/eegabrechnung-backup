@@ -149,3 +149,23 @@ def test_pages_members_discover_diagram():
         assert next(x for x in r["containers"] if x["name"] == "prognose-db")["database"] == "postgres"
         home = c.get("/", auth=a).text
         assert "Mandant B" in home and "Standby" in home and "wienergy-prognose" in home
+
+
+def test_diagram_containers():
+    from app.config import config_from_dict
+    from app.diagram import build_svg
+    cfg = config_from_dict({"instances": {"primary": {"label": "Prod", "role": "production",
+                                                       "api": {"url": "http://x", "email": "a@b"}, "host_access": "local",
+                                                       "compose": {"extra_containers": ["wordpress", "fehlt-1"]}}}})
+    inv = {"primary": {"project": "app",
+                       "containers": [{"name": "eegabrechnung-api", "state": "running"},
+                                      {"name": "eegabrechnung-postgres", "state": "exited"}],
+                       "others": [{"name": "wordpress", "state": "running", "backup": True},
+                                  {"name": "traefik", "state": "running", "backup": False}]}}
+    svg = build_svg(cfg, {}, inv)
+    for t in ("eegabrechnung-api", "eegabrechnung-postgres", "wordpress", "fehlt-1", "+ Backup",
+              "+ 1 weitere Container"):
+        assert t in svg, t
+    assert "traefik" not in svg
+    # ohne Inventar: Hinweis
+    assert "nächsten Prüfung" in build_svg(cfg, {}, {})

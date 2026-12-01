@@ -67,12 +67,17 @@ def _wrap(s: str, w: int, indent: str = "   ") -> list[str]:
 
 
 class Node:
-    def __init__(self, key, title, lines, status="none", icon="", w=290):
+    def __init__(self, key, title, lines, status="none", icon="", w=290, rows=None, rows_title="", rows_note=""):
         self.key, self.title, self.status, self.icon = key, title, status, icon
         self.w = w
         self.lines = [x for line in lines for x in _wrap(line, w)]
+        # Container-Zeilen: {"name", "state", "tag"}
+        self.rows = rows or []
+        self.rows_title, self.rows_note = rows_title, rows_note
         self.x = self.y = 0
         self.h = 34 + 17 * len(self.lines)
+        if self.rows or self.rows_note:
+            self.h += 30 + 16 * len(self.rows) + (16 if self.rows_note else 0)
 
 
 def _col(nodes: list[Node], x: int, top: int, total: int, gap: int = 22):
@@ -83,7 +88,29 @@ def _col(nodes: list[Node], x: int, top: int, total: int, gap: int = 22):
         y += n.h + gap
 
 
-def build_svg(cfg: AppConfig, status: Optional[dict] = None) -> str:
+STATE_COL = {"running": "#2f7d4f", "restarting": "#a86400", "paused": "#a86400", "exited": "#b3261e",
+             "dead": "#b3261e", "created": "#8a948e", "?": "#c4cac6"}
+
+
+def _container_rows(cfg: AppConfig, key: str, inv: dict) -> tuple[list, str]:
+    inst = cfg.instances[key]
+    data = (inv or {}).get(key)
+    extra = inst.compose.extra_containers
+    rows = []
+    if not data:
+        rows = [{"name": n, "state": "?", "tag": "Backup"} for n in extra]
+        return rows, "Container: nach der nächsten Prüfung sichtbar"
+    for c in data.get("containers", []):
+        rows.append({"name": c["name"], "state": c.get("state", "?"), "tag": "eegabrechnung"})
+    others = {o["name"]: o for o in data.get("others", [])}
+    for n in extra:
+        rows.append({"name": n, "state": others.get(n, {}).get("state", "fehlt"), "tag": "Backup"})
+    rest = [o for o in data.get("others", []) if o["name"] not in extra]
+    note = f"+ {len(rest)} weitere Container (nicht gesichert)" if rest else ""
+    return rows, note
+
+
+def build_svg(cfg: AppConfig, status: Optional[dict] = None, inventory: Optional[dict] = None) -> str:
     status = status or {}
     left: list[Node] = []
     right: list[Node] = []
@@ -94,10 +121,10 @@ def build_svg(cfg: AppConfig, status: Optional[dict] = None) -> str:
     for key in prods:
         p = cfg.instances[key]
         lines = [_host(p), p.compose.dir or "Verzeichnis: automatisch", f"Benutzer: {p.api.email or '–'}"]
-        if p.compose.extra_containers:
-            lines.append("+ " + ", ".join(p.compose.extra_containers))
         st = status.get(f"prod:{key}", status.get("prod", "none"))
-        left.append(Node(f"prod:{key}", f"eegabrechnung · {p.label or key}", lines, st))
+        rows, note = _container_rows(cfg, key, inventory or {}) if p.host_access != "none" else ([], "")
+        left.append(Node(f"prod:{key}", f"eegabrechnung · {p.label or key}", lines, st, w=310,
+                         rows=rows, rows_note=note))
     if cfg.websites.sites:
         for s in cfg.websites.sites:
             st = status.get(f"site:{s.name}", "none") if cfg.websites.enabled and s.enabled else "off"
@@ -182,7 +209,7 @@ def build_svg(cfg: AppConfig, status: Optional[dict] = None) -> str:
     hr = sum(x.h for x in right) + gap * max(len(right) - 1, 0)
     total = max(hl, hr, appn.h, 140)
     top = 40
-    xl, xc = 20, 20 + 290 + 200
+    xl, xc = 20, 20 + 310 + 190
     xr = xc + appn.w + 200
     _col(left, xl, top, total)
     _col(right, xr, top, total)
@@ -232,6 +259,24 @@ def build_svg(cfg: AppConfig, status: Optional[dict] = None) -> str:
         for i, s in enumerate(nd.lines):
             out.append(f'<text x="{nd.x + 14}" y="{nd.y + 44 + 17 * i}" font-size="11.5" fill="#4b5550">'
                        f'{escape(_clip(s, nd.w))}</text>')
+        if nd.rows or nd.rows_note:
+            y0 = nd.y + 34 + 17 * len(nd.lines) + 6
+            out.append(f'<line x1="{nd.x + 12}" y1="{y0}" x2="{nd.x + nd.w - 12}" y2="{y0}" stroke="#dde2de"/>')
+            out.append(f'<text x="{nd.x + 14}" y="{y0 + 14}" font-size="10.5" font-weight="600" fill="#66706a">Container</text>')
+            for i, r in enumerate(nd.rows):
+                yy = y0 + 30 + 16 * i
+                col = STATE_COL.get(r["state"], "#b3261e")
+                out.append(f'<circle cx="{nd.x + 19}" cy="{yy - 4}" r="3.5" fill="{col}"><title>{escape(r["state"])}</title></circle>')
+                backup = r["tag"] == "Backup"
+                tw = 64 if backup else 0
+                out.append(f'<text x="{nd.x + 28}" y="{yy}" font-size="11" fill="#1d2521">'
+                           f'{escape(_clip(r["name"], nd.w - tw - 10))}</text>')
+                if backup:
+                    out.append(f'<rect x="{nd.x + nd.w - 74}" y="{yy - 11}" width="60" height="14" rx="7" fill="#e3edfb"/>'
+                               f'<text x="{nd.x + nd.w - 44}" y="{yy - 1}" font-size="9.5" text-anchor="middle" fill="#1f5fbf">+ Backup</text>')
+            if nd.rows_note:
+                yy = y0 + 30 + 16 * len(nd.rows)
+                out.append(f'<text x="{nd.x + 14}" y="{yy}" font-size="10.5" fill="#8a948e">{escape(_clip(nd.rows_note, nd.w))}</text>')
         out.append("</g>")
     out.append("</svg>")
     return "\n".join(out)

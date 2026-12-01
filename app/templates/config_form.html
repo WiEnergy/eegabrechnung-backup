@@ -254,7 +254,7 @@ async function discover(key) {
   const inst = clean(JSON.parse(JSON.stringify(S.instances[key])));
   try {
     const r = await (await fetch("/config/discover", { method: "POST", headers: { "Content-Type": "application/json" },
-                                                         body: JSON.stringify({ instance: inst }) })).json();
+                                                         body: JSON.stringify({ instance: inst, key }) })).json();
     DISC[key] = r.ok ? r : { error: r.error };
   } catch (e) { DISC[key] = { error: String(e) }; }
   render();

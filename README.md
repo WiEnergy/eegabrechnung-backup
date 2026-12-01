@@ -295,7 +295,7 @@ Unter **Konfiguration › Allgemein** lassen sich der Name oben links und das Lo
 
 ## Weboberfläche
 
-Die Menüpunkte folgen den Blöcken der Übersicht: **Übersicht · Backup · Replikation · Website-Backup · Prüfungen · Verbindungen · Konfiguration**. Jeder Block der Übersicht führt mit einem Klick auf die Überschrift zur passenden Seite. Unter den Blöcken steht die automatisch erzeugte Zeichnung der Verbindungen.
+Die Menüpunkte folgen den Blöcken der Übersicht: **Übersicht · Backup · Replikation · Website-Backup · Prüfungen · Verbindungen · Konfiguration**. Jeder Block der Übersicht führt mit einem Klick auf die Überschrift zur passenden Seite. Unter den Blöcken steht die automatisch erzeugte Zeichnung der Verbindungen. Bei jeder eegabrechnung-Instanz mit Host-Zugriff listet sie die Container dieser Instanz mit Zustand (grün = läuft, rot = gestoppt/fehlt) sowie die zusätzlich gesicherten Container (Kennzeichen „+ Backup“); weitere, nicht gesicherte Container werden nur gezählt. Die Liste wird bei jeder Prüfung und bei „Container auf diesem Rechner suchen“ aktualisiert.
 
 ## Kommandozeile
 
