@@ -1,7 +1,7 @@
 # eegabrechnung Backup & Replikation – eigenständige Appliance
 #   cp .env.example .env   (UI_PASSWORD setzen)
 #   docker compose up -d --build
-#   Weboberfläche: http://<host>:8090
+#   Weboberfläche: http://<host>:9980
 services:
   eegabrechnung-backup:
     build: .
@@ -9,7 +9,7 @@ services:
     container_name: "${CONTAINER_NAME:-wienergy-eegabrechnung-backup}"
     restart: unless-stopped
     ports:
-      - "${BIND_ADDR:-127.0.0.1}:${UI_PORT:-8090}:8080"
+      - "${BIND_ADDR:-127.0.0.1}:${UI_PORT:-9980}:9980"
     environment:
       UI_USER: "${UI_USER:-admin}"
       UI_PASSWORD: "${UI_PASSWORD:?UI_PASSWORD in .env setzen}"
@@ -20,7 +20,6 @@ services:
       STANDBY_API_PASSWORD: "${STANDBY_API_PASSWORD:-}"
       BACKUP_ENCRYPT_PASSWORD: "${BACKUP_ENCRYPT_PASSWORD:-}"
       WEBSITE_WIENERGY_PASSWORD: "${WEBSITE_WIENERGY_PASSWORD:-}"
-      WEBSITE_HEILIGENSTADT_PASSWORD: "${WEBSITE_HEILIGENSTADT_PASSWORD:-}"
     volumes:
       # Konfiguration, SSH-Schlüssel, Status-DB und lokale Sicherungen –
       # auf einem eigenen Dateisystem, getrennt von /srv/eegabrechnung (README)
