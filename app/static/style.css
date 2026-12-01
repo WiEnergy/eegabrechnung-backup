@@ -105,3 +105,29 @@ svg.diagram { width:100%; min-width:900px; height:auto; display:block; }
 .legend i { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:.35rem; vertical-align:-1px; }
 .legend i.off { border:1.5px dashed #a8b0ab; background:#fff; }
 .swhelp { display:block; margin:-.15rem 0 .35rem 3.1rem; }
+.logo-edit { display:flex; align-items:center; gap:1rem; flex-wrap:wrap; }
+.logo-edit img { height:48px; width:auto; border:1px solid var(--line); border-radius:6px; padding:4px; background:#fff; }
+.btnlike { display:inline-block; border:1px solid var(--acc); color:var(--acc); border-radius:6px; padding:.45rem 1rem; cursor:pointer; background:#fff; }
+/* ---- Übersicht: Kacheln ---- */
+nav a.on { color:var(--acc); font-weight:600; border-bottom:2px solid var(--acc); padding-bottom:2px; }
+.tiles { display:grid; gap:1rem; margin-bottom:1rem; align-items:stretch; }
+.tiles.three { grid-template-columns:repeat(3, minmax(0,1fr)); }
+.tiles.two { grid-template-columns:repeat(2, minmax(0,1fr)); }
+.tile { background:#fff; border:1px solid var(--line); border-radius:10px; padding:1rem 1.2rem; display:flex; flex-direction:column; }
+.tile.tile-off { background:#fafbfa; }
+.tile-head { display:flex; justify-content:space-between; align-items:baseline; text-decoration:none; color:var(--fg); }
+.tile-head h2 { margin:0; font-size:1.15rem; }
+.tile-head span { font-size:.82rem; color:var(--acc); }
+.tile-head:hover h2 { color:var(--acc); }
+.tile-status { margin:.55rem 0 .7rem; display:flex; gap:.4rem; align-items:baseline; flex-wrap:wrap; }
+.tile dl { display:grid; grid-template-columns:auto 1fr; gap:.3rem .8rem; margin:0 0 1rem; font-size:.86rem; }
+.tile dt { color:var(--muted); white-space:nowrap; }
+.tile dd { margin:0; min-width:0; overflow-wrap:anywhere; }
+.tile-actions { margin-top:auto; display:flex; gap:.5rem; align-items:center; flex-wrap:wrap; }
+.tile-actions button, .tile-actions .btnlike { margin:0; text-decoration:none; }
+.chip { display:inline-block; border-radius:1rem; padding:0 .55rem; margin:0 .25rem .2rem 0; font-size:.78rem; border:1px solid var(--line); }
+.chip-ok { background:#e2f2e7; border-color:#bfe0cb; } .chip-failed { background:#fbe4e2; border-color:#efbcb6; }
+.chip-off { color:var(--muted); text-decoration:line-through; }
+.bad { color:var(--red); } .warnc { color:var(--amber); }
+.diagram-card { margin:1rem 0 1.5rem; }
+@media (max-width: 1000px) { .tiles.three, .tiles.two { grid-template-columns:1fr; } }

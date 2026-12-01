@@ -350,12 +350,13 @@ function draw() {
   </div></section>
 
   <section class="card cfg"><h2>8 · Allgemein</h2><div class="grid">
-    ${text("Name der Energiegemeinschaft", ["branding", "name"], { help: "erscheint in Kopfzeile, Fußzeile und E-Mails" })}
-    ${text("Kontakt-E-Mail", ["branding", "email"])}
-    ${text("Website", ["branding", "website"])}
-    ${text("Copyright-Inhaber", ["branding", "copyright"])}
+    ${text("Name oben links", ["branding", "name"], { help: "steht neben dem Logo in der Kopfzeile und im Betreff der E-Mails" })}
     ${select("Zeitzone", ["timezone"], [["Europe/Vienna", "Europe/Vienna"], ["Europe/Berlin", "Europe/Berlin"], ["Europe/Zurich", "Europe/Zurich"], ["UTC", "UTC"]])}
-    <div class="f wide"><small>Eigenes Logo: Dateien <code>logo.png</code> (ganzes Logo) und <code>icon.png</code> (Symbol, quadratisch) in das Datenverzeichnis (DATA_PATH) legen – sonst wird das WiEnergy-Logo verwendet.</small></div>
+    <div class="f wide"><span>Logo oben links</span>
+      <div class="logo-edit"><img id="logoprev" src="/brand/mark.png?v=${Date.now()}" alt="">
+        <label class="secondary btnlike">Bild auswählen …<input type="file" accept="image/png,image/jpeg,image/webp" onchange="uploadLogo(this)" hidden></label>
+        <button type="button" class="link" onclick="resetLogo()">Standard wiederherstellen</button></div>
+      <small>PNG oder JPG, wird automatisch zugeschnitten und verkleinert. Wird sofort übernommen.</small></div>
   </div></section>`;
 }
 
@@ -480,6 +481,22 @@ async function save() {
   }
   $("save").disabled = false;
   window.scrollTo({ top: 0, behavior: "smooth" });
+}
+async function uploadLogo(inp) {
+  if (!inp.files.length) return;
+  const fd = new FormData(); fd.append("logo", inp.files[0]);
+  const j = await (await fetch("/config/logo", { method: "POST", body: fd })).json();
+  if (!j.ok) { alert("Logo nicht übernommen: " + j.error); return; }
+  const v = Date.now();
+  document.getElementById("logoprev").src = "/brand/mark.png?v=" + v;
+  document.querySelector(".brand img").src = "/brand/mark.png?v=" + v;
+}
+async function resetLogo() {
+  const fd = new FormData(); fd.append("reset", "1");
+  await fetch("/config/logo", { method: "POST", body: fd });
+  const v = Date.now();
+  document.getElementById("logoprev").src = "/brand/mark.png?v=" + v;
+  document.querySelector(".brand img").src = "/brand/mark.png?v=" + v;
 }
 function copyText(t, btn) { navigator.clipboard.writeText(t).then(() => { btn.textContent = "Kopiert"; setTimeout(() => btn.textContent = "Kopieren", 1500); }); }
 

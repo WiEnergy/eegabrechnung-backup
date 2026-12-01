@@ -95,3 +95,37 @@ def test_checks_ui():
     with TestClient(W.app) as c:
         r = c.get("/checks", auth=("admin", "x"))
         assert r.status_code == 200 and "Abrechnung" in r.text and "Fehlende Daten anfordern" in r.text
+
+
+def test_overview_pages_menu_and_logo():
+    import io
+    from PIL import Image
+    from fastapi.testclient import TestClient
+    import app.web as W
+    W.UI_PASSWORD = "x"
+    a = ("admin", "x")
+    with TestClient(W.app) as c:
+        page = c.get("/", auth=a).text
+        for s in ("Backup", "Replikation", "Website-Backup", "Prüfungen", "Verbindungstest", "<svg"):
+            assert s in page, s
+        assert "So ist alles verbunden" not in page
+        # Menüreihenfolge entspricht den Blöcken
+        nav = page[page.index("<nav>"):page.index("</nav>")]
+        order = [nav.index(x) for x in ('href="/backups"', 'href="/replication"', 'href="/websites"',
+                                        'href="/checks"', 'href="/connections"', 'href="/config"')]
+        assert order == sorted(order)
+        assert c.get("/replication", auth=a).status_code == 200
+        assert "SSH-Schlüssel" in c.get("/connections", auth=a).text
+        # Logo oben links hochladen und zurücksetzen; Fußzeile bleibt fest
+        buf = io.BytesIO(); Image.new("RGB", (300, 100), "red").save(buf, "PNG")
+        r = c.post("/config/logo", files={"logo": ("l.png", buf.getvalue(), "image/png")}, auth=a)
+        assert r.json()["ok"]
+        assert c.get("/brand/mark.png", auth=a).content[:4] == b"\x89PNG"
+        assert c.post("/config/logo", data={"reset": "1"}, auth=a).json()["ok"]
+        assert "office@eeg-wienergy.at" in page and "© " in page
+
+
+def test_legacy_branding_fields_are_dropped():
+    cfg = C.config_from_dict({"instances": {"primary": {"api": {"email": "a"}}},
+                              "branding": {"name": "X", "email": "y", "copyright": "z", "website": "w"}})
+    assert cfg.branding.name == "X"

@@ -11,14 +11,15 @@
 </head>
 <body>
 <header>
-  <a class="brand" href="/"><img src="/brand/mark.png" alt="{{ brand.name }}">
+  <a class="brand" href="/"><img src="/brand/mark.png?v={{ logo_ver }}" alt="{{ brand.name }}">
     <span><b>{{ brand.name }}</b><small>eegabrechnung · Backup &amp; Betrieb</small></span></a>
   <nav>
-    <a href="/">Übersicht</a>
-    <a href="/checks">Prüfungen</a>
-    <a href="/backups">Sicherungen</a>
-    <a href="/websites">Websites</a>
-    <a href="/config">Konfiguration</a>
+    {% set here = request.url.path %}
+    {% for href, label in [("/", "Übersicht"), ("/backups", "Backup"), ("/replication", "Replikation"),
+                           ("/websites", "Website-Backup"), ("/checks", "Prüfungen"), ("/connections", "Verbindungen"),
+                           ("/config", "Konfiguration")] %}
+      <a href="{{ href }}" class="{{ 'on' if (here == href or (href != '/' and here.startswith(href))) }}">{{ label }}</a>
+    {% endfor %}
   </nav>
   {% if running %}<div class="running">läuft: {{ running }}</div>{% endif %}
 </header>
@@ -26,11 +27,10 @@
 {% block content %}{% endblock %}
 </main>
 <footer>
-  <img class="flogo" src="/brand/logo.png" alt="{{ brand.name }}">
+  <img class="flogo" src="/static/brand/logo.png" alt="{{ footer.owner }}">
   <div class="ftext">
-  <div>© {{ year }} {{ brand.copyright or brand.name }}
-    {% if brand.email %}· <a href="mailto:{{ brand.email }}">{{ brand.email }}</a>{% endif %}
-    {% if brand.website %}· <a href="{{ brand.website }}" target="_blank" rel="noopener">{{ brand.website|replace("https://", "")|replace("http://", "") }}</a>{% endif %}</div>
+  <div>© {{ year }} {{ footer.owner }} · <a href="mailto:{{ footer.email }}">{{ footer.email }}</a>
+    · <a href="{{ footer.website }}" target="_blank" rel="noopener">{{ footer.website|replace("https://", "") }}</a></div>
   <div class="muted">eegabrechnung-backup · freie Software unter der
     <a href="{{ repo_url }}/blob/main/LICENSE" target="_blank" rel="noopener">GNU AGPL-3.0</a> ·
     <a href="{{ repo_url }}" target="_blank" rel="noopener">Quellcode</a> ·

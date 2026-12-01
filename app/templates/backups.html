@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Lokale Sicherungen</h1>
+<div class="cfg-head"><h1>Backup</h1>
+  <form method="post" action="/run/backup"><button {% if running %}disabled{% endif %}>Jetzt sichern</button></form></div>
+<h2>Lokale Sicherungen</h2>
 <p class="muted">Externe Ziele enthalten dieselben Verzeichnisse (nur fehlerfreie Läufe werden hochgeladen).</p>
 {% for b in backups %}
 <details class="backup" {% if loop.first %}open{% endif %}>

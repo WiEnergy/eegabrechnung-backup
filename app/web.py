@@ -113,6 +113,8 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 
 
 REPO_URL = "https://github.com/WiEnergy/eegabrechnung-backup"
+# Fußzeile: fest, nicht über die Konfiguration änderbar
+FOOTER = {"owner": "EEG WiEnergy", "email": "office@eeg-wienergy.at", "website": "https://eeg-wienergy.at"}
 
 
 def _branding():
@@ -128,7 +130,46 @@ def _render(request: Request, name: str, **ctx):
     ctx.setdefault("brand", _branding())
     ctx.setdefault("year", datetime.now().year)
     ctx.setdefault("repo_url", REPO_URL)
+    ctx.setdefault("footer", FOOTER)
+    ctx.setdefault("logo_ver", _logo_version())
     return tpl.TemplateResponse(request, name, ctx)
+
+
+def _logo_version() -> int:
+    from .config import DATA_DIR
+    f = DATA_DIR / "mark.png"
+    return int(f.stat().st_mtime) if f.is_file() else 0
+
+
+@app.post("/config/logo")
+async def config_logo(request: Request, _: str = Depends(auth)):
+    """Logo oben links hochladen (PNG/JPG/SVG-frei) oder mit reset=1 zurücksetzen."""
+    from .config import DATA_DIR
+    form = await request.form()
+    target = DATA_DIR / "mark.png"
+    if form.get("reset"):
+        target.unlink(missing_ok=True)
+        return JSONResponse({"ok": True})
+    up = form.get("logo")
+    if up is None or not hasattr(up, "read"):
+        return JSONResponse({"ok": False, "error": "keine Datei"}, 400)
+    data = await up.read()
+    if len(data) > 5 * 1024 * 1024:
+        return JSONResponse({"ok": False, "error": "Datei größer als 5 MB"}, 400)
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(data))
+        im = im.convert("RGBA")
+        bbox = im.getbbox()
+        if bbox:
+            im = im.crop(bbox)
+        im.thumbnail((400, 120))
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        im.save(target, "PNG", optimize=True)
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": f"kein gültiges Bild ({e})"}, 400)
+    return JSONResponse({"ok": True})
 
 
 @app.get("/brand/{name}.png")
@@ -146,6 +187,69 @@ def health():
     return {"status": "ok", "running": current_job()}
 
 
+def _inst_text(cfg, key) -> str:
+    from .diagram import _host
+    i = cfg.instances.get(key)
+    if not i:
+        return key
+    return f"{i.label or key} ({_host(i)})"
+
+
+def _overview_info(cfg) -> dict:
+    from .diagram import describe_cron
+    from .jobs.website import list_snapshots
+    from .config import DATA_DIR
+    import json as _json
+    b, r = cfg.backup, cfg.replication
+    lb = state.last_run("backup")
+    res = (lb or {}).get("summary", {}).get("targets") or {}
+    local = list_local()
+    ret = b.retention
+    backup = {
+        "last": lb, "schedule": describe_cron(b.schedule),
+        "contents": [n for n, on in (("Gemeinschafts-Exporte", b.eeg_export.enabled), ("Datenbank", b.database.enabled),
+                                     ("Dateien", b.files.enabled), ("Einstellungen", b.app_config.enabled)) if on],
+        "local_count": len(local), "local_bytes": sum(x["bytes"] for x in local),
+        "retention": f"{ret.daily} Tage, {ret.weekly} Wochen, {ret.monthly} Monate" + (f", {ret.yearly} Jahre" if ret.yearly else ""),
+        "targets": [{"name": t.name, "state": ("off" if not t.enabled else
+                                              {"ok": "ok", "failed": "failed"}.get(res.get(t.name), "none"))}
+                    for t in b.targets],
+    }
+    repl = {"last": state.last_run("replication"), "schedule": describe_cron(r.schedule),
+            "source": _inst_text(cfg, r.source), "target": _inst_text(cfg, r.target),
+            "mapped": len([m for m in state.list_mappings() if m["source_instance"] == r.source])}
+    lw = state.last_run("website")
+    wres = (lw or {}).get("summary", {}).get("sites") or {}
+    sites, nsnap = [], 0
+    for site in cfg.websites.sites:
+        snaps = list_snapshots(site.name)
+        nsnap += len(snaps)
+        top = snaps[0] if snaps else {}
+        sites.append({"label": site.label or site.name, "snap": top.get("name"), "files": top.get("files"),
+                      "bytes": top.get("bytes"), "result": wres.get(site.name)})
+    web = {"last": lw, "schedule": describe_cron(cfg.websites.schedule), "sites": sites, "snaps": nsnap}
+    runs = state.list_runs(30, "checks")
+    lc = next((x for x in runs if not x["summary"].get("partial") and x["status"] != "running"), None)
+    top = [f for f in (lc or {}).get("summary", {}).get("findings", []) if f["status"] in ("fail", "warn")]
+    top.sort(key=lambda f: 0 if f["status"] == "fail" else 1)
+    c = cfg.checks
+    checks = {"last": lc, "schedule": describe_cron(c.schedule), "top": top[:4],
+              "auto": [n for n, on in (("EDA-Abruf", c.auto_poll_eda), ("fehlende Daten anfordern", c.auto_request_missing),
+                                       ("Abrechnungsentwurf", c.auto_billing_draft)) if on]}
+    test = None
+    try:
+        test = _json.loads((DATA_DIR / "last_test.json").read_text())
+    except Exception:
+        pass
+    n = cfg.notifications
+    keys = [cfg.backup.source] + ([r.target] if r.enabled and r.target != cfg.backup.source else [])
+    conn = {"test": test, "failed": sum(1 for x in (test or {}).get("results", []) if x[1] is False),
+            "instances": [_inst_text(cfg, k) for k in keys],
+            "missing": sum(1 for x in cfg.secrets() if x["required"] and not x["set"]),
+            "notify": [x for x, on in (("E-Mail", n.email), ("Healthcheck", n.healthcheck_url), ("Webhook", n.webhook_url)) if on]}
+    return {"backup": backup, "repl": repl, "web": web, "checks": checks, "conn": conn}
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request, _: str = Depends(auth), msg: str = ""):
     cfg_error = None
@@ -156,24 +260,54 @@ def index(request: Request, _: str = Depends(auth), msg: str = ""):
         cfg_error = "Noch keine Konfiguration – bitte unter „Konfiguration“ anlegen."
     except Exception as e:
         cfg_error = f"Konfiguration ungültig: {e}"
-    diagram = None
+    diagram = info = None
     if cfg:
         from .diagram import build_svg, status_from_runs
         try:
             last = {k: state.last_run(k) for k in ("backup", "replication", "website", "checks")}
             diagram = build_svg(cfg, status_from_runs(cfg, last))
-        except Exception as e:
+        except Exception:
             logging.getLogger("eegbackup").exception("Übersicht nicht erzeugt")
-            diagram = None
+        info = _overview_info(cfg)
     return _render(
-        request, "index.html", cfg=cfg, cfg_error=cfg_error, msg=msg, diagram=diagram,
-        last_checks=state.last_run("checks"),
+        request, "index.html", cfg=cfg, cfg_error=cfg_error, msg=msg, diagram=diagram, info=info,
         sched_error=scheduler.error if scheduler else None,
         next_runs=scheduler.next_runs() if scheduler else {},
-        last_backup=state.last_run("backup"), last_repl=state.last_run("replication"),
-        last_web=state.last_run("website"),
-        runs=state.list_runs(25), mappings=state.list_mappings(),
+        runs=state.list_runs(15),
     )
+
+
+@app.get("/replication", response_class=HTMLResponse)
+def replication_page(request: Request, _: str = Depends(auth), msg: str = ""):
+    from .diagram import describe_cron
+    try:
+        cfg = load_config()
+    except Exception:
+        cfg = None
+    info = {}
+    if cfg:
+        r = cfg.replication
+        info = {"source": _inst_text(cfg, r.source), "target": _inst_text(cfg, r.target),
+                "schedule": describe_cron(r.schedule)}
+    return _render(request, "replication.html", cfg=cfg, info=info, msg=msg, mappings=state.list_mappings(),
+                   history=state.list_runs(15, "replication"),
+                   next_run=(scheduler.next_runs().get("replication") if scheduler else None))
+
+
+@app.get("/connections", response_class=HTMLResponse)
+def connections_page(request: Request, _: str = Depends(auth), msg: str = ""):
+    import json as _json
+    from .config import DATA_DIR
+    try:
+        cfg = load_config()
+    except Exception:
+        cfg = None
+    test = None
+    try:
+        test = _json.loads((DATA_DIR / "last_test.json").read_text())
+    except Exception:
+        pass
+    return _render(request, "connections.html", cfg=cfg, test=test, msg=msg, pubkey=public_key())
 
 
 @app.post("/run/{kind}")
@@ -184,7 +318,8 @@ def run_now(kind: str, _: str = Depends(auth)):
         ok = start(kind)
     except Exception as e:
         return RedirectResponse(f"/?msg=Fehler: {e}", 303)
-    return RedirectResponse("/?msg=" + ("Job gestartet" if ok else "Es läuft bereits ein Job"), 303)
+    back = {"replication": "/replication"}.get(kind, "/")
+    return RedirectResponse(back + "?msg=" + ("Gestartet" if ok else "Es läuft bereits ein Job"), 303)
 
 
 @app.get("/runs/{run_id}", response_class=HTMLResponse)
@@ -229,7 +364,7 @@ def restore(backup_name: str = Form(...), eeg_id: str = Form(...), instance: str
 def mapping_delete(source_instance: str = Form(...), target_instance: str = Form(...),
                    source_id: str = Form(...), _: str = Depends(auth)):
     state.delete_mapping(source_instance, target_instance, source_id)
-    return RedirectResponse("/?msg=Zuordnung entfernt", 303)
+    return RedirectResponse("/replication?msg=Zuordnung entfernt", 303)
 
 
 def _env_set() -> list[str]:
@@ -302,14 +437,26 @@ def config_yaml_post(request: Request, text: str = Form(...), _: str = Depends(a
                    saved=saved, pubkey=public_key(), path=str(CONFIG_PATH), sections=ALL_SECTIONS)
 
 
-@app.post("/test", response_class=HTMLResponse)
+@app.post("/test")
 def test(request: Request, _: str = Depends(auth)):
-    """Verbindungstest aller Instanzen und Ziele."""
+    """Verbindungstest aller Instanzen und Ziele; Ergebnis wird gespeichert und angezeigt."""
+    import json as _json
+    from .config import DATA_DIR
     results = []
     try:
         cfg = load_config()
     except Exception as e:
-        return _render(request, "test.html", results=[("Konfiguration", False, str(e))])
+        cfg = None
+        results = [("Konfiguration", False, str(e))]
+    if cfg is not None:
+        results = _run_tests(cfg)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    (DATA_DIR / "last_test.json").write_text(_json.dumps({"at": state.now(), "results": results}, ensure_ascii=False))
+    return RedirectResponse("/connections", 303)
+
+
+def _run_tests(cfg) -> list:
+    results = []
     for key, inst in cfg.instances.items():
         label = f"Instanz {key}" + (f" ({inst.label})" if inst.label else "")
         try:
@@ -343,17 +490,19 @@ def test(request: Request, _: str = Depends(auth)):
             results.append((f"Website {site.name} ({site.protocol}://{site.host})", False, str(e)))
     if cfg.notifications.email:
         results.append(("E-Mail", None, "wird nicht automatisch getestet – Button „Test-Mail“ nutzen"))
-    return _render(request, "test.html", results=results)
+    return results
 
 
 @app.post("/test-mail")
 def test_mail(_: str = Depends(auth)):
     from .notify import send_mail
     try:
-        send_mail(load_config(), "[eegabrechnung-backup] Test", "Test-Nachricht der Backup-Appliance.")
-        return RedirectResponse("/?msg=Test-Mail versendet", 303)
+        cfg = load_config()
+        send_mail(cfg, f"[{cfg.branding.name}] Test", "Test-Nachricht der Backup-Appliance.")
+        return RedirectResponse("/connections?msg=Test-Mail versendet", 303)
     except Exception as e:
-        return RedirectResponse(f"/?msg=Test-Mail fehlgeschlagen: {e}", 303)
+        from urllib.parse import quote
+        return RedirectResponse("/connections?msg=" + quote(f"Test-Mail fehlgeschlagen: {e}"), 303)
 
 
 @app.get("/api/status")

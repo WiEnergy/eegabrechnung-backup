@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+{% if msg %}<div class="note">{{ msg }}</div>{% endif %}
+<div class="cfg-head">
+  <h1>Verbindungen</h1>
+  <div style="display:flex; gap:.5rem">
+    <form method="post" action="/test"><button {% if running %}disabled{% endif %}>Verbindung testen</button></form>
+    {% if cfg and cfg.notifications.email %}<form method="post" action="/test-mail"><button class="secondary">Test-Mail</button></form>{% endif %}
+  </div>
+</div>
+{% if test %}
+<p class="muted">Letzter Test: {{ test.at|localtime }}</p>
+<table>
+{% for name, ok, detail in test.results %}
+<tr><td>{% if ok %}<span class="st st-ok">ok</span>{% elif ok is none %}<span class="st st-warning">info</span>{% else %}<span class="st st-failed">Fehler</span>{% endif %}</td>
+<td><b>{{ name }}</b></td><td><pre>{{ detail }}</pre></td></tr>
+{% endfor %}
+</table>
+{% else %}<p class="muted">Noch nicht getestet – „Verbindung testen“ prüft alle eegabrechnung-Instanzen, Speicherorte und Websites.</p>{% endif %}
+
+<section class="card cfg" style="margin-top:1.5rem">
+  <h2>SSH-Schlüssel dieser Appliance</h2>
+  <p class="muted">Auf den Rechnern mit eegabrechnung (und ggf. SFTP-Speicherorten) beim Backup-Benutzer in <code>~/.ssh/authorized_keys</code> eintragen.</p>
+  <pre class="key">{{ pubkey }}</pre>
+</section>
+{% endblock %}

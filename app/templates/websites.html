@@ -2,7 +2,7 @@
 {% block head %}{% if running %}<meta http-equiv="refresh" content="10">{% endif %}{% endblock %}
 {% block content %}
 {% if msg %}<div class="note">{{ msg }}</div>{% endif %}
-<h1>Websites</h1>
+<h1>Website-Backup</h1>
 {% if not wc or not wc.sites %}
 <p class="muted">Noch keine Website konfiguriert – unter „Konfiguration“ im Abschnitt <code>websites</code> eintragen.</p>
 {% else %}

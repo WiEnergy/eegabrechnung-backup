@@ -220,9 +220,13 @@ Routineaufgaben – jede einzeln automatisch oder nur per Knopf:
 
 Hinweise und Fehler gehen wie bei den Backups per E-Mail/Webhook/Healthcheck hinaus.
 
-## Name, Logo, Copyright
+## Name und Logo
 
-Kopfzeile, Fußzeile und E-Mail-Betreff zeigen Name, Kontakt-E-Mail, Website und Copyright aus **Konfiguration › Allgemein** (Standard: EEG WiEnergy). Eigene Bilder: `logo.png` (ganzes Logo), `icon.png` (quadratisches Symbol) und `mark.png` (Bild für die Kopfzeile) in das Datenverzeichnis legen.
+Unter **Konfiguration › Allgemein** lassen sich der Name oben links und das Logo daneben ändern (Bild hochladen, wird automatisch zugeschnitten; „Standard wiederherstellen“ setzt das WiEnergy-Logo zurück). Fußzeile, Copyright- und Lizenzhinweise sind fest vorgegeben.
+
+## Weboberfläche
+
+Die Menüpunkte folgen den Blöcken der Übersicht: **Übersicht · Backup · Replikation · Website-Backup · Prüfungen · Verbindungen · Konfiguration**. Jeder Block der Übersicht führt mit einem Klick auf die Überschrift zur passenden Seite. Unter den Blöcken steht die automatisch erzeugte Zeichnung der Verbindungen.
 
 ## Kommandozeile
 

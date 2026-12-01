@@ -332,10 +332,9 @@ class ChecksConfig(_Base):
 
 
 class BrandingConfig(_Base):
+    """Name neben dem Logo oben links (das Logo selbst: Datei mark.png im Datenverzeichnis).
+    Fußzeile und Copyright-Hinweise sind fest und nicht konfigurierbar."""
     name: str = "EEG WiEnergy"
-    email: str = "office@eeg-wienergy.at"
-    website: str = "https://eeg-wienergy.at"
-    copyright: str = "EEG WiEnergy"
 
 
 class AppConfig(_Base):
@@ -455,6 +454,9 @@ def config_from_dict(raw: dict) -> AppConfig:
     if not isinstance(raw, dict):
         raise ValueError("Konfiguration muss ein YAML-Objekt sein")
     strip_secrets(raw)
+    if isinstance(raw.get("branding"), dict):  # frühere Felder, jetzt fest in der Fußzeile
+        for k in ("email", "website", "copyright"):
+            raw["branding"].pop(k, None)
     return AppConfig.model_validate(_resolve_env(raw))
 
 
