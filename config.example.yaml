@@ -20,8 +20,8 @@ instances:
       user: eegbackup                      # muss "docker" ausführen dürfen (docker-Gruppe)
     host_access: ssh                       # ssh | local | none
     compose:
-      dir: /srv/eegabrechnung              # Verzeichnis mit docker-compose.yaml und .env
-      # project: eegabrechnung             # Standard: Verzeichnisname
+      dir: ""                              # leer = automatisch (z. B. /srv/eegabrechnung/app)
+      # project: app                       # nur bei mehreren Installationen auf einem Rechner
       # docker: sudo docker                # falls nötig
 
   # Standby-Abrechnungsinstanz (anderer Rechner)
@@ -36,7 +36,7 @@ instances:
       user: eegbackup
     host_access: ssh                       # für den Versionsvergleich; "none" geht auch
     compose:
-      dir: /srv/eegabrechnung
+      dir: ""
 
 backup:
   enabled: true

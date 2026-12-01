@@ -46,6 +46,7 @@ P_URL, S_URL = _serve(PRIMARY), _serve(STANDBY)
 COMPOSE = Path(tempfile.mkdtemp(prefix="srv-eeg-", dir="/dev/shm"))
 (COMPOSE / ".env").write_text("JWT_SECRET=x\nCREDENTIAL_ENCRYPTION_KEY=y\n")
 (COMPOSE / "docker-compose.yaml").write_text("services: {}\n")
+os.environ["FAKE_COMPOSE_DIR"] = str(COMPOSE)  # Fake-docker meldet dieses Verzeichnis als Compose-Verzeichnis
 
 E1 = seed(PRIMARY, "EEG Heiligenstadt", members=4, readings=6000)  # > 1 MB -> "zu groß" bei max_upload_mb 1
 E2 = seed(PRIMARY, "EEG WiEnergy Süd", members=2, readings=20, gid="RC100000000002")
@@ -57,7 +58,7 @@ def cfg_text(**over):
         "instances": {
             "primary": {"label": "Prod", "api": {"url": P_URL, "email": "backup@test"},
                         "host_access": "local",
-                        "compose": {"dir": str(COMPOSE), "docker": str(ROOT / "tests/fakebin/docker")}},
+                        "compose": {"docker": str(ROOT / "tests/fakebin/docker")}},
             "standby": {"api": {"url": S_URL, "email": "backup@test"}},
         },
         "backup": {"source": "primary",
@@ -113,7 +114,12 @@ def test_backup_full():
     assert kinds.count("eeg_export") == 2
     assert "database" in kinds and "app_config" in kinds
     vols = [i["volume"] for i in m["items"] if i["kind"] == "volume"]
-    assert len(vols) == 2 and not any("postgres_data" in v for v in vols)
+    assert sorted(vols) == ["/srv/eegabrechnung/data/documents", "app_eegabrechnung_invoice_data"], vols
+    assert m["compose"]["dir"] == str(COMPOSE) and m["compose"]["project"] == "app"
+    assert any(i["file"] == "files/pfad_srv_eegabrechnung_data_documents.tar.gz" for i in m["items"])
+    cfgtar = next(i for i in m["items"] if i["kind"] == "app_config")
+    import tarfile
+    assert ".env" in tarfile.open(d / cfgtar["file"]).getnames()
     ex = next(i for i in m["items"] if i.get("eeg_id") == E1)
     assert ex["counts"]["members"] == 4 and ex["counts"]["readings"] == 6000
     doc = json.loads(gzip.open(d / ex["file"]).read())

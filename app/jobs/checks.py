@@ -365,7 +365,7 @@ def _host_checks(cfg: AppConfig, f: Findings):
         bad = [c for c in h["containers"] if c["state"] != "running"
                and not c["name"].endswith(("-demo-reset-1", "-test-1"))]
         if not h["containers"]:
-            f.add("warn", "Keine Container gefunden", f"Compose-Projekt {inst.compose.project_name}")
+            f.add("warn", "Keine Container gefunden", f"Compose-Projekt {h.get('project')}")
         elif bad:
             f.add("fail", "Container läuft nicht", ", ".join(f"{c['name']} ({c['status']})" for c in bad))
         else:

@@ -19,6 +19,10 @@ Die Appliance kann auf einem beliebigen Rechner laufen (eigener Host, NAS mit Do
  eegabrechnung                        /data/backups  ──► NAS / SFTP / S3     eegabrechnung
 ```
 
+![Übersicht mit Status aller Bereiche und automatisch erzeugter Verbindungszeichnung](docs/screenshots/uebersicht.png)
+
+<sub>Alle Screenshots mit Beispieldaten.</sub>
+
 ## Was ist wo gesichert?
 
 | Inhalt | EEG-Export (App) | DB-Dump | Volumes | Konfig |
@@ -74,10 +78,11 @@ install -d -m 700 -o eegbackup -g eegbackup /home/eegbackup/.ssh
 # öffentlichen Schlüssel aus der Weboberfläche (Konfiguration → SSH-Schlüssel) eintragen:
 echo "ssh-ed25519 AAAA… eegabrechnung-backup" >> /home/eegbackup/.ssh/authorized_keys
 chown eegbackup: /home/eegbackup/.ssh/authorized_keys
-# Lesezugriff auf .env und Compose-Dateien:
-setfacl -m u:eegbackup:rX /srv/eegabrechnung /srv/eegabrechnung/caddy
-setfacl -m u:eegbackup:r /srv/eegabrechnung/.env
 ```
+
+Weitere Rechte sind nicht nötig: Die Appliance findet eegabrechnung selbst über Docker (Compose-Verzeichnis, Projektname, Postgres-Container – bei WiEnergy z. B. `/srv/eegabrechnung/app`, Projekt `app`). Dateien, die nur root lesen darf (etwa `.env`), und die Datenverzeichnisse liest sie über einen kurzlebigen Hilfscontainer.
+
+Gesichert werden alle Docker-Volumes **und** beschreibbaren Verzeichnis-Mounts der eegabrechnung-Container (z. B. `/srv/eegabrechnung/data`) – ohne das Postgres-Datenverzeichnis (dafür gibt es den Datenbank-Dump), ohne Docker-Socket und ohne schreibgeschützte Konfigurationsdateien (die stecken im Konfigurationsarchiv).
 
 Hinweis: Mitglied der `docker`-Gruppe zu sein entspricht praktisch root-Rechten. Wer das nicht will, schaltet in der Konfiguration unter „Erweitert“ **docker nur mit sudo ausführen** ein und erlaubt in `/etc/sudoers.d/` gezielt nur die benötigten `docker ps/volume ls/exec/run`-Aufrufe.
 
@@ -97,6 +102,12 @@ Die Seite **Konfiguration** ist ein Formular mit Schaltern und Auswahlknöpfen �
 4. **Standby-Abrechnung**, 5. **Websites**, 6. **Benachrichtigung** – jeweils mit Ein/Aus-Schalter.
 
 Danach **Speichern** und **Verbindung testen**. Für Fachleute gibt es zusätzlich die Expertenansicht (YAML).
+
+![Konfigurationsseite: Passwort-Übersicht und Formular](docs/screenshots/konfiguration.png)
+
+Unter **Verbindungen** prüft „Verbindung testen“ alle eegabrechnung-Instanzen, Speicherorte und Websites auf einmal; das Ergebnis bleibt gespeichert.
+
+![Verbindungstest](docs/screenshots/verbindungen.png)
 
 ### 4. Passwörter nur in der `.env`
 
@@ -124,6 +135,8 @@ Die Standby ist eine normale eegabrechnung-Installation auf einem anderen Rechne
 
 Bei jeder Replikation werden in der Standby-EEG Mitglieder, Zählpunkte, Tarife, Abrechnungsläufe, Rechnungen, Mehrfachteilnahmen und Messwerte durch den Stand der Produktion **ersetzt**. Änderungen in der Standby gehen beim nächsten Lauf verloren – sie ist eine Lesekopie, bis man im Notfall umschaltet (dann Replikation ausschalten).
 
+![Replikation: Zuordnung der Gemeinschaften und letzte Läufe](docs/screenshots/replikation.png)
+
 Zuordnung Produktion → Standby: feste `mappings` in der Konfiguration, sonst gemerkte Zuordnung, sonst gleichnamige EEG, sonst wird die EEG neu angelegt. Zuordnungen lassen sich in der Übersicht entfernen.
 
 ### Grenze 256 MB
@@ -137,13 +150,16 @@ Das Backup selbst hat keine Grenze (der Export wird gestreamt).
 
 ## Wiederherstellen
 
-**Einzelne EEG** (über die App): Sicherungen → EEG → „Wiederherstellen…“, Instanz wählen, Ziel-EEG-ID angeben oder leer lassen (= neu anlegen), mit `WIEDERHERSTELLEN` bestätigen. Danach werden die Anzahlen gegengeprüft.
+![Backup: lokale Sicherungen mit Inhalt, Download und Wiederherstellen](docs/screenshots/backup.png)
+
+**Einzelne EEG** (über die App): Backup → EEG → „Wiederherstellen…“, Instanz wählen, Ziel-EEG-ID angeben oder leer lassen (= neu anlegen), mit `WIEDERHERSTELLEN` bestätigen. Danach werden die Anzahlen gegengeprüft.
 
 **Ganze Installation** (z. B. neuer Server):
 
 ```bash
 # 1. Konfiguration auspacken (enthält .env!) und eegabrechnung in derselben Version auschecken
-mkdir -p /srv/eegabrechnung && cd /srv/eegabrechnung
+#    Verzeichnis wie in manifest.json unter "compose" → "dir" (bei WiEnergy /srv/eegabrechnung/app)
+mkdir -p /srv/eegabrechnung/app && cd /srv/eegabrechnung/app
 git clone https://github.com/lutzerb/eegabrechnung-public . && git checkout <app_version aus manifest.json>
 tar xzf /pfad/zur/sicherung/config/app-config.tar.gz
 
@@ -153,11 +169,14 @@ docker compose exec -T eegabrechnung-postgres sh -c \
   'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner' \
   < /pfad/zur/sicherung/database/eegabrechnung.dump
 
-# 3. Volumes zurückspielen (Name je nach Compose-Projekt)
+# 3a. Docker-Volumes zurückspielen (Dateiname = Volume-Name)
 for f in /pfad/zur/sicherung/files/*.tar.gz; do
+  case "$(basename "$f")" in pfad_*) continue ;; esac
   v=$(basename "$f" .tar.gz); docker volume create "$v"
   docker run --rm -v "$v":/v -v "$(dirname "$f")":/b:ro alpine tar xzf "/b/$(basename "$f")" -C /v
 done
+# 3b. Verzeichnisse (Dateien pfad_srv_eegabrechnung_data… = /srv/eegabrechnung/data …)
+mkdir -p /srv/eegabrechnung/data && tar xzf /pfad/zur/sicherung/files/pfad_srv_eegabrechnung_data.tar.gz -C /srv/eegabrechnung/data
 
 # 4. alles starten
 docker compose up -d --build
@@ -172,7 +191,8 @@ Verschlüsselte Speicherorte mit rclone als `crypt`-Remote und dem `BACKUP_ENCRY
   manifest.json                 Inhalt, Größen, SHA-256, Anzahlen, App-/Schema-Version
   eeg/<Name>__<EEG-ID>.json.gz  Export der App je EEG
   database/eegabrechnung.dump   pg_dump (custom format)
-  files/<volume>.tar.gz         Docker-Volumes (ohne Postgres-Datenvolume)
+  files/<volume>.tar.gz         Docker-Volumes (ohne Postgres-Daten)
+  files/pfad_<pfad>.tar.gz      Verzeichnis-Mounts, z. B. pfad_srv_eegabrechnung_data
   config/app-config.tar.gz      .env, Compose-Dateien, Caddyfile, secrets/
 ```
 
@@ -193,6 +213,8 @@ Schutz vor einem „leeren“ Stand: Findet die Sicherung weniger als die Hälft
 - **nur Vorschau** ist voreingestellt und zeigt im Protokoll, was kopiert bzw. gelöscht würde. Für die echte Wiederherstellung Haken entfernen und mit `WIEDERHERSTELLEN` bestätigen.
 - „Auf Website“ erlaubt das Zurückspielen in eine andere konfigurierte Website, z. B. beim Umzug zu einem neuen Provider.
 
+![Website-Stand durchsuchen und wiederherstellen](docs/screenshots/website-wiederherstellen.png)
+
 Tipp: vor einer Wiederherstellung „Jetzt sichern“ – dann lässt sich auch die Wiederherstellung rückgängig machen.
 
 Grenzen: Gesichert werden die **Dateien** im Webspace. Eine Datenbank der Website (z. B. MySQL bei WordPress) ist per FTP nicht erreichbar – dafür die Datensicherung des Providers nutzen oder einen regelmäßigen Datenbank-Export in den Webspace legen lassen, dann wird er mitgesichert. Inhalte eines Homepage-Baukastens, die nicht als Dateien im Webspace liegen, sind ebenfalls nicht erfasst. FTP ohne Verschlüsselung überträgt das Passwort im Klartext – wenn der Provider es anbietet, `ftps` oder `sftp` verwenden. Benötigt wird rclone ab 1.63 (im Image enthalten); bei älteren Versionen wird jeder Stand vollständig neu geladen statt per Hardlink.
@@ -211,6 +233,8 @@ Unter **Prüfungen** (Zeitplan in der Konfiguration, Standard täglich 06:30) ko
 | Abrechnung der Vorperiode | je nach Abrechnungszeitraum der Gemeinschaft (Monat, Quartal, …): *erledigt*, *möglich* (Daten vollständig, noch kein Lauf) oder *noch nicht möglich* (Lücken) |
 | Container, Speicherplatz | ein Container läuft nicht, Platte über 85 % |
 | Backup, Replikation, Standby | letzter Lauf fehlgeschlagen oder zu alt, Standby nicht erreichbar |
+
+![Prüfungen mit Ergebnissen je Energiegemeinschaft und Routineaufgaben](docs/screenshots/pruefungen.png)
 
 Routineaufgaben – jede einzeln automatisch oder nur per Knopf:
 

@@ -53,7 +53,7 @@ def test_ssh_argv_and_tunnel_target():
 def test_example_config_is_valid():
     from app.config import parse_config
     cfg = parse_config((ROOT / "config.example.yaml").read_text())
-    assert cfg.notifications.send == "failure" and cfg.instances["primary"].compose.dir == "/srv/eegabrechnung"
+    assert cfg.notifications.send == "failure" and cfg.instances["primary"].compose.dir == ""
 
 
 def test_website_rclone_config():

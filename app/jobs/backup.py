@@ -80,8 +80,11 @@ def run_backup(cfg: AppConfig, trigger: str = "manual") -> Run:
     elif need_host:
         try:
             ops = HostOps(inst)
+            disc = ops.discover()
             manifest["app_version"] = ops.app_version()
-            run.info(f"eegabrechnung-Version (git): {manifest['app_version']}")
+            manifest["compose"] = disc
+            run.info(f"eegabrechnung gefunden: {disc['dir']} (Projekt {disc['project']}, "
+                     f"Datenbank {disc['postgres']}), Version {manifest['app_version']}")
             if bc.database.enabled:
                 try:
                     stats = ops.database_stats()
@@ -100,7 +103,7 @@ def run_backup(cfg: AppConfig, trigger: str = "manual") -> Run:
                     if not vols:
                         run.warn("keine Docker-Volumes gefunden")
                     for v in vols:
-                        dest = work / "files" / f"{v}.tar.gz"
+                        dest = work / "files" / f"{ops.archive_name(v)}.tar.gz"
                         try:
                             ops.archive_volume(v, dest)
                             add("volume", dest, volume=v)
@@ -113,7 +116,7 @@ def run_backup(cfg: AppConfig, trigger: str = "manual") -> Run:
                 try:
                     dest = work / "config" / "app-config.tar.gz"
                     ops.archive_config(dest)
-                    add("app_config", dest, dir=inst.compose.dir)
+                    add("app_config", dest, dir=ops.compose_dir)
                     run.info(f"Konfiguration (.env, Compose, Caddy) gesichert: {_fmt(dest.stat().st_size)}")
                 except Exception as ex:
                     run.error(f"Konfigurationsbackup fehlgeschlagen: {ex}")

@@ -91,7 +91,7 @@ def build_svg(cfg: AppConfig, status: Optional[dict] = None) -> str:
     edges: list[tuple] = []  # (from, to, label lines, status, dashed)
 
     # ---- Quellen
-    prod_lines = [_host(p), p.compose.dir, f"Benutzer: {p.api.email or '–'}"]
+    prod_lines = [_host(p), p.compose.dir or "Verzeichnis: automatisch", f"Benutzer: {p.api.email or '–'}"]
     prod = Node("prod", f"eegabrechnung · {p.label or 'Produktion'}", prod_lines, status.get("prod", "none"))
     left.append(prod)
     if cfg.websites.sites:
@@ -106,7 +106,8 @@ def build_svg(cfg: AppConfig, status: Optional[dict] = None) -> str:
         t = cfg.instances.get(cfg.replication.target)
         if t is not None and cfg.replication.enabled:
             right.append(Node("standby", f"eegabrechnung · {t.label or 'Standby'}",
-                              [_host(t), t.compose.dir, f"Benutzer: {t.api.email or '–'}"], status.get("standby", "none")))
+                              [_host(t), t.compose.dir or "Verzeichnis: automatisch", f"Benutzer: {t.api.email or '–'}"],
+                              status.get("standby", "none")))
     for t in cfg.backup.targets:
         st = status.get(f"target:{t.name}", "none") if t.enabled and cfg.backup.enabled else "off"
         right.append(Node(f"target:{t.name}", f"Speicherort · {t.name}", _target_lines(t), st))

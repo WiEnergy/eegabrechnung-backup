@@ -127,7 +127,7 @@ function instance(key, title, isStandby) {
   const base = ["instances", key];
   if (!get(base)) set(base, { label: isStandby ? "Standby" : "Produktion", api: { url: "http://127.0.0.1:8101", email: "" },
                               tunnel: true, host_access: "ssh", ssh: { host: "", port: 22, user: "eegbackup" },
-                              compose: { dir: "/srv/eegabrechnung" } });
+                              compose: {} });
   if (!get([...base, "ssh"])) set([...base, "ssh"], { host: "host.docker.internal", port: 22, user: "eegbackup" });
   const here = get([...base, "ssh", "host"]) === "host.docker.internal";
   const hostAccess = get([...base, "host_access"]) !== "none";
@@ -142,7 +142,8 @@ function instance(key, title, isStandby) {
     ${!here ? text("Rechnername oder IP-Adresse", [...base, "ssh", "host"], { ph: "z. B. 192.168.1.50 oder standby.example.at" }) : ""}
     ${text("SSH-Benutzer", [...base, "ssh", "user"], { help: "Benutzer auf dem Rechner, bei dem der Schlüssel unten eingetragen ist" })}
     ${num("SSH-Port", [...base, "ssh", "port"])}
-    ${text("Verzeichnis von eegabrechnung", [...base, "compose", "dir"], { ph: "/srv/eegabrechnung" })}
+    ${text("Verzeichnis von eegabrechnung", [...base, "compose", "dir"], { ph: "automatisch erkennen",
+         help: "leer lassen – wird über Docker gefunden (z. B. /srv/eegabrechnung/app)" })}
     ${text("Benutzer in eegabrechnung (E-Mail)", [...base, "api", "email"], { help: "Benutzer mit Rolle admin", rr: true })}
     <div class="f wide">${envBadge(envName(key, "api", "password"))}</div>
     <div class="f wide">${toggle(isStandby ? "Version mit der Produktion vergleichen (Host-Zugriff)"
@@ -150,6 +151,7 @@ function instance(key, title, isStandby) {
                       [...base, "host_access"], { rr: true, checked: hostAccess })}</div>
     <details class="f wide adv"><summary>Erweitert</summary><div class="grid">
       ${text("API-Adresse auf dem Rechner", [...base, "api", "url"], { help: "Standard: http://127.0.0.1:8101" })}
+      ${text("Compose-Projekt", [...base, "compose", "project"], { ph: "automatisch", help: "nur nötig bei mehreren Installationen auf einem Rechner" })}
       ${toggle("docker nur mit sudo ausführen", [...base, "compose", "docker"],
                { rr: false, checked: (get([...base, "compose", "docker"]) || "docker").startsWith("sudo") })}
     </div></details>

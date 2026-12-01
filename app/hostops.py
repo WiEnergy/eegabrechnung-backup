@@ -11,51 +11,108 @@ from .config import DATA_DIR, InstanceConfig
 from .remote import Executor, RemoteError, q
 
 
+LABEL_PROJECT = "com.docker.compose.project"
+LABEL_DIR = "com.docker.compose.project.working_dir"
+LABEL_SERVICE = "com.docker.compose.service"
+
+
+def _slug(path: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in path.strip("/")) or "root"
+
+
 class HostOps:
+    """Findet die eegabrechnung-Installation über die Docker-Compose-Labels des Postgres-
+    Containers: Projektname, Compose-Verzeichnis (z. B. /srv/eegabrechnung/app) und
+    Container-Name müssen nicht konfiguriert werden."""
+
     def __init__(self, inst: InstanceConfig):
         self.inst = inst
         self.c = inst.compose
         self.x = Executor(inst)
         self.docker = self.c.docker
+        self._disc: dict | None = None
 
     # -------------------------------------------------------------- Erkennung
-    def postgres_container(self) -> str:
+    def discover(self) -> dict:
+        if self._disc is not None:
+            return self._disc
+        fmt = "{{.Label \"%s\"}}|{{.Label \"%s\"}}|{{.Names}}" % (LABEL_PROJECT, LABEL_DIR)
+        flt = f"--filter label={LABEL_SERVICE}={q(self.c.postgres_service)}"
+        if self.c.project:
+            flt += f" --filter label={LABEL_PROJECT}={q(self.c.project)}"
+        rows = []
+        for line in self.x.run(f"{self.docker} ps {flt} --format {q(fmt)}").splitlines():
+            parts = line.strip().split("|")
+            if len(parts) == 3 and parts[2]:
+                rows.append({"project": parts[0], "dir": parts[1], "postgres": parts[2]})
         if self.c.postgres_container:
-            return self.c.postgres_container
-        out = self.x.run(
-            f"{self.docker} ps --filter label=com.docker.compose.project={q(self.c.project_name)} "
-            f"--filter label=com.docker.compose.service={q(self.c.postgres_service)} "
-            "--format '{{.Names}}'")
-        names = [n for n in out.split() if n]
-        if len(names) != 1:
+            rows = [r for r in rows if r["postgres"] == self.c.postgres_container] or \
+                [{"project": self.c.project or "", "dir": self.c.dir, "postgres": self.c.postgres_container}]
+        if len(rows) != 1:
             raise RemoteError(
-                f"Postgres-Container nicht eindeutig gefunden (Projekt {self.c.project_name}, "
-                f"Service {self.c.postgres_service}): {names or 'keiner'} – "
-                "compose.project oder compose.postgres_container setzen")
-        return names[0]
+                f"eegabrechnung nicht eindeutig gefunden (Container mit Service {self.c.postgres_service}): "
+                f"{[r['postgres'] for r in rows] or 'keiner läuft'} – unter Erweitert das Compose-Projekt angeben")
+        d = rows[0]
+        if self.c.dir:          # ausdrücklich angegebenes Verzeichnis hat Vorrang
+            d["dir"] = self.c.dir
+        if not d["dir"]:
+            raise RemoteError("Compose-Verzeichnis nicht erkennbar – bitte das Verzeichnis von eegabrechnung angeben")
+        self._disc = d
+        return d
+
+    @property
+    def project(self) -> str:
+        return self.discover()["project"]
+
+    @property
+    def compose_dir(self) -> str:
+        return self.discover()["dir"]
+
+    def postgres_container(self) -> str:
+        return self.discover()["postgres"]
 
     def volumes(self) -> list[str]:
+        """Daten der Installation: Docker-Volumes und beschreibbare Verzeichnis-Mounts aller
+        Container des Projekts – ohne Postgres-Datenverzeichnis (dafür gibt es pg_dump),
+        ohne Docker-Socket und ohne schreibgeschützte Konfigurations-Mounts."""
         if self.c.volumes:
             vols = list(self.c.volumes)
         else:
+            fmt = ('{{$n := .Name}}{{range .Mounts}}{{$n}}|{{.Type}}|{{if .Name}}{{.Name}}{{else}}{{.Source}}{{end}}'
+                   '|{{.Destination}}|{{.RW}}\n{{end}}')
             out = self.x.run(
-                f"{self.docker} volume ls --filter label=com.docker.compose.project={q(self.c.project_name)} "
-                "--format '{{.Name}}'")
-            vols = [v for v in out.split() if v]
+                f"{self.docker} inspect --format {q(fmt)} "
+                f"$({self.docker} ps -aq --filter label={LABEL_PROJECT}={q(self.project)})", check=False)
+            vols = []
+            for line in out.splitlines():
+                parts = line.strip().split("|")
+                if len(parts) != 5:
+                    continue
+                cont, typ, src, dest, rw = parts
+                if typ not in ("volume", "bind") or not src:
+                    continue
+                if dest.startswith("/var/lib/postgresql") or "docker.sock" in src:
+                    continue
+                if typ == "bind" and rw != "true":
+                    continue
+                vols.append(src)
+            vols = list(dict.fromkeys(vols))
         return [v for v in vols if not any(fnmatch.fnmatch(v, p) for p in self.c.exclude_volumes)]
 
     def app_version(self) -> str:
-        out = self.x.run(
-            f"cd {q(self.c.dir)} && (git rev-parse --short HEAD 2>/dev/null || echo unbekannt)",
-            check=False)
+        try:
+            d = self.compose_dir
+        except Exception:
+            return "unbekannt"
+        out = self.x.run(f"cd {q(d)} && (git rev-parse --short HEAD 2>/dev/null || echo unbekannt)", check=False)
         return out.strip() or "unbekannt"
 
     def probe(self) -> dict:
         """Verbindungstest für die Weboberfläche."""
+        d = self.discover()
         return {
-            "postgres_container": self.postgres_container(),
-            "volumes": self.volumes(),
-            "app_version": self.app_version(),
+            "postgres_container": d["postgres"], "project": d["project"], "dir": d["dir"],
+            "volumes": self.volumes(), "app_version": self.app_version(),
         }
 
     # -------------------------------------------------------------- Sicherungen
@@ -81,23 +138,39 @@ class HostOps:
         keys = ["eegs", "members", "invoices", "energy_readings", "schema_version"]
         return dict(zip(keys, parts))
 
+    @staticmethod
+    def archive_name(volume: str) -> str:
+        return volume if not volume.startswith("/") else "pfad_" + _slug(volume)
+
     def archive_volume(self, volume: str, dest: Path) -> int:
+        """Volume oder Host-Verzeichnis über einen Hilfscontainer (läuft mit den Rechten von
+        Docker, daher auch für Verzeichnisse, die dem Backup-Benutzer nicht gehören)."""
+        inner = "if [ -d /v ]; then tar czf - -C /v .; else tar czf - -C / v; fi"
         cmd = (f"{self.docker} run --rm --network none -v {q(volume)}:/v:ro "
-               f"--entrypoint tar {q(self.c.helper_image)} czf - -C /v .")
+               f"--entrypoint sh {q(self.c.helper_image)} -c {q(inner)}")
         return self.x.run_to_file(cmd, dest)
 
     def archive_config(self, dest: Path) -> int:
         files = " ".join(q(f) for f in self.c.config_files)
-        cmd = (f"cd {q(self.c.dir)} && L=''; for f in {files}; do [ -e \"$f\" ] && L=\"$L $f\"; done; "
+        cmd = (f"cd {q(self.compose_dir)} && L=''; for f in {files}; do [ -e \"$f\" ] && L=\"$L $f\"; done; "
                "[ -n \"$L\" ] || { echo 'keine Konfigurationsdateien gefunden' >&2; exit 3; }; "
                "tar czf - $L")
-        return self.x.run_to_file(cmd, dest)
+        try:
+            return self.x.run_to_file(cmd, dest)
+        except RemoteError as e:
+            if "Permission denied" in str(e) or "Keine Berechtigung" in str(e):
+                # .env ist oft nur für root lesbar -> über Docker lesen
+                inner = (f"cd /c && L=''; for f in {files}; do [ -e \"$f\" ] && L=\"$L $f\"; done; tar czf - $L")
+                cmd = (f"{self.docker} run --rm --network none -v {q(self.compose_dir)}:/c:ro "
+                       f"--entrypoint sh {q(self.c.helper_image)} -c {q(inner)}")
+                return self.x.run_to_file(cmd, dest)
+            raise
 
 
 def same_filesystem_warning(inst: InstanceConfig) -> str | None:
     """Bei host_access=local: warnt, wenn die Sicherungen auf demselben Dateisystem
     liegen wie die eegabrechnung-Installation."""
-    if inst.host_access != "local":
+    if inst.host_access != "local" or not inst.compose.dir:
         return None
     try:
         if os.stat(DATA_DIR).st_dev == os.stat(inst.compose.dir).st_dev:
@@ -113,7 +186,7 @@ def host_health(inst: InstanceConfig) -> dict:
     ops = HostOps(inst)
     d = ops.docker
     out = ops.x.run(
-        f"{d} ps -a --filter label=com.docker.compose.project={q(ops.c.project_name)} "
+        f"{d} ps -a --filter label={LABEL_PROJECT}={q(ops.project)} "
         "--format '{{.Names}}|{{.State}}|{{.Status}}'", check=False)
     containers = []
     for line in out.splitlines():
@@ -122,9 +195,9 @@ def host_health(inst: InstanceConfig) -> dict:
             containers.append({"name": parts[0], "state": parts[1], "status": parts[2]})
     root = ops.x.run(f"{d} info -f '{{{{.DockerRootDir}}}}'", check=False).strip() or "/var/lib/docker"
     disks = []
-    for path in dict.fromkeys([ops.c.dir, root]):
+    for path in dict.fromkeys([ops.compose_dir, root]):
         line = ops.x.run(f"df -P {q(path)} | tail -1", check=False).split()
         if len(line) >= 6 and line[4].endswith("%"):
             disks.append({"path": path, "mount": line[5], "used_percent": int(line[4][:-1]),
                           "free_gb": round(int(line[3]) / 1048576, 1)})
-    return {"containers": containers, "disks": disks}
+    return {"containers": containers, "disks": disks, "project": ops.project}

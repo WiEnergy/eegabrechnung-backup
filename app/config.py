@@ -76,9 +76,10 @@ class SshConfig(_Base):
 
 
 class ComposeConfig(_Base):
-    dir: str = "/srv/eegabrechnung"
-    # Compose-Projektname (Standard: Verzeichnisname). Damit werden Postgres-Container
-    # und Volumes über die Compose-Labels automatisch gefunden.
+    # leer = automatisch aus den Compose-Labels des laufenden Postgres-Containers
+    # (z. B. /srv/eegabrechnung/app, Projekt "app")
+    dir: str = ""
+    # Compose-Projektname – nur nötig, wenn mehrere eegabrechnung-Installationen auf dem Host laufen
     project: Optional[str] = None
     postgres_service: str = "eegabrechnung-postgres"
     postgres_container: Optional[str] = None  # überschreibt die automatische Suche
@@ -91,10 +92,6 @@ class ComposeConfig(_Base):
         "docker-compose.override.yml", "compose.override.yaml", "caddy/Caddyfile", "secrets",
     ])
     docker: str = "docker"  # z. B. "sudo docker", falls der SSH-Benutzer nicht in der docker-Gruppe ist
-
-    @property
-    def project_name(self) -> str:
-        return self.project or Path(self.dir.rstrip("/")).name
 
 
 class InstanceConfig(_Base):
